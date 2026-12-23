@@ -356,78 +356,7 @@ chrome.notifications.onClicked.addListener((notifId) => {
   });
 });
 
-// buildNotifId is background-specific; parseEvents is regex-based (no DOM needed)
-// matchesArtist, formatLead, parseEventDateTime are imported from shared/parser.js
-
-function parseEvents(html) {
-  const events = [];
-  const blocks = html.split(/<!--\s*ENTRY:\s*#(\d+)\s+(\d{2})\.(\d{2})\.(\d{4})\s*-->/);
-
-  for (let i = 1; i + 4 < blocks.length; i += 5) {
-    const id = blocks[i];
-    const day = blocks[i + 1];
-    const month = blocks[i + 2];
-    const year = blocks[i + 3];
-    const block = blocks[i + 4];
-    const dateStr = buildDateStr(day, month, year);
-    const displayDate = `${day}. ${month}. ${normalizeYear(year)}`;
-
-    const addrMatch = block.match(/<div class="calender-entry-address">\s*([\s\S]*?)<\/div>/);
-    const address = addrMatch ? addrMatch[1].replace(/\s+/g, ' ').trim() : '';
-
-    const dayMatch = block.match(/<td align="left" class="tagUhrzeit">(\w+)<\/td>/);
-    const timeMatch = block.match(/<td align="right" class="tagUhrzeit">([\d.]+)<\/td>/);
-    const dayOfWeek = dayMatch ? dayMatch[1] : '';
-    const time = timeMatch ? timeMatch[1] : '';
-
-    const venueMatch = block.match(/<td colspan="5" align="center" valign="middle" class="name-box">([\s\S]*?)<\/td>/);
-    let venueName = '';
-    if (venueMatch) {
-      const inner = venueMatch[1];
-      const aMatch = inner.match(/<a[^>]*>([\s\S]*?)<\/a>/);
-      venueName = fixVenueSpacing(aMatch ? aMatch[1].replace(/\s+/g, ' ').trim() : inner.replace(/\s+/g, ' ').trim());
-    }
-
-    const infoMatch = block.match(/<div class="calender-entry-info">([\s\S]*?)<\/div>\s*<\/td>/);
-    let infoHTML = '';
-    if (infoMatch) {
-      infoHTML = infoMatch[1];
-    }
-    let infoText = '';
-    if (infoMatch) {
-      infoText = infoMatch[1]
-        .replace(/<br\s*\/?>/gi, '\n')
-        .replace(/<[^>]+>/g, '')
-        .replace(/&nbsp;/g, ' ')
-        .replace(/&#(\d+);/g, (_, c) => String.fromCodePoint(+c))
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>')
-        .replace(/&quot;/g, '"')
-        .replace(/&amp;/g, '&')
-        .replace(/[\u2018\u2019\u201A\u201B\u2032\u2035]/g, "'")
-        .replace(/[\u201C\u201D\u201E\u201F\u2033\u2036]/g, '"')
-        .replace(/[ \t]+/g, ' ')
-        .trim();
-    }
-
-    const artistLinks = extractArtistLinks(infoHTML, infoText);
-
-    events.push({
-      id: `centry.${id}`,
-      dateStr,
-      dayOfWeek,
-      time,
-      address,
-      venueName,
-      infoText,
-      infoHTML,
-      artistLinks,
-      displayDate,
-    });
-  }
-
-  return events;
-}
+// parseEvents, matchesArtist, formatLead and parseEventDateTime come from shared/parser.js
 
 async function catalogueCollectArtists(events) {
   try {

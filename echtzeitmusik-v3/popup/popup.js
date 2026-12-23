@@ -8,12 +8,18 @@ document.addEventListener('DOMContentLoaded', () => {
   let loadedEvents = [];
   let notifMode = 'on';
   let justFollowed = false;
+  let likedSounds = [];
+  let artistMusic = {};        // pages found from the dashboard
+  let archive = [];
   const responseCache = {};
   function getCached(url) { const e = responseCache[url]; return e && (Date.now() - e.t < 3e5) ? e.d : null; }
   function setCache(url, d) { responseCache[url] = { d, t: Date.now() }; }
 
   async function initPopup() {
-    const result = await chrome.storage.local.get(['watchedArtists', 'notifMode']);
+    const result = await chrome.storage.local.get(['watchedArtists', 'notifMode', 'likedSounds', 'artistMusic']);
+    likedSounds = result.likedSounds || [];
+    artistMusic = result.artistMusic || {};
+    try { archive = await CatalogueDB.getAll(); } catch (e) { /* first run: nothing kept yet */ }
     watchedArtists = [...new Set((result.watchedArtists || []).map(n => normalizeArtistName(n)))];
 
     // One-time repair for a past bug that wrote the catalogue's lowercased
@@ -103,7 +109,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('open-analysis').addEventListener('click', e => {
     e.preventDefault();
-    chrome.tabs.create({ url: chrome.runtime.getURL('analysis/analysis.html') + '#today' });
+    chrome.tabs.create({ url: chrome.runtime.getURL('analysis/analysis.html') + '#foryou' });
   });
 
   document.getElementById('open-about').addEventListener('click', e => {
@@ -213,7 +219,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       const freeEntry = detectFreeEntry(infoText);
-      events.push({ dateStr, dayOfWeek, time, address, venueName, venueHref, infoHTML, infoText, links, artistLinks, freeEntry });
+      events.push({ id: anchor.getAttribute('name'), dateStr, dayOfWeek, time, address, venueName, venueHref, infoHTML, infoText, links, artistLinks, freeEntry });
     }
 
     learnSeriesTitles(events.map(ev => ev.infoText));
@@ -474,6 +480,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const now = new Date();
     let firstCurrent = null;
+    const enriched = events.map(Insights.enrich);
+    const reasonsFor = new Map(Insights.rankShows(enriched, {
+      followed: new Set(watchedArtists.map(Insights.artistKey)), liked: likedSounds, scene: Insights.buildScene(enriched, archive),
+    }).map(r => [r.ev.id, r.reasons]));
 
     let featuredEventAdded = false;
     events.forEach(ev => {
@@ -561,6 +571,14 @@ document.addEventListener('DOMContentLoaded', () => {
         if (diffMin > 30 && diffMin <= 120) div.classList.add('event-is-soon');
       }
 
+      const reasons = reasonsFor.get(ev.id) || [];
+      if (reasons.length) {
+        const why = document.createElement('div');
+        why.className = 'event-why';
+        why.textContent = reasons.map(r => r.text).join('. ');
+        what.appendChild(why);
+      }
+
       // ── RIGHT: programme note first, then artists + links at the bottom ──
       if (ev.infoHTML) {
         const note = document.createElement('div');
@@ -585,7 +603,9 @@ document.addEventListener('DOMContentLoaded', () => {
           nameSpan.className = isWatched ? 'artist-name followed' : 'artist-name';
           nameSpan.textContent = isWatched ? `✓ ${name}` : name;
           tag.appendChild(nameSpan);
-          const artistLinks = ev.artistLinks?.[name] || {};
+          const found = artistMusic[Insights.artistKey(name)];
+          const artistLinks = { ...(found?.status === 'found' ? found.links : {}) };
+          Object.entries(ev.artistLinks?.[name] || {}).forEach(([k, url]) => { if (url) artistLinks[k] = url; });
           tag.appendChild(createMusicSearchLinks(name, artistLinks));
           const btn = document.createElement('span');
           btn.className = 'follow-btn' + (isWatched ? ' followed' : '');

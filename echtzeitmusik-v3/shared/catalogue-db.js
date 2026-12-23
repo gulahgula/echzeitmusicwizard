@@ -190,8 +190,8 @@ const CatalogueDB = (() => {
       });
       if (match) {
         artist = match;
-        artist.normalizedKey = key;
         await deleteArtist(match.normalizedKey);
+        artist.normalizedKey = key;
       } else {
         artist = createEmptyArtist(key, data.name);
         artist.firstSeen = data.date;
@@ -556,6 +556,129 @@ function normalizeForDedup(name) {
     return changed;
   }
 
+  // Housekeeping before the archive is shown: duplicates, one-time migrations of
+  // older databases, and entries that were never artists.
+  async function maintain() {
+    await init();
+    await dedupEvents();
+    // One-time rebuild of corrupted venue/collaborator counts
+    const preSyncInfo = await getSyncInfo();
+    if (!preSyncInfo?.countsRebuilt) {
+      await rebuildCounts();
+      await setSyncInfo({ ...preSyncInfo, countsRebuilt: true });
+    }
+    // Clean any self-collaborations from DB (case-insensitive match)
+    const allArtists = await getAll();
+    for (const a of allArtists) {
+      if (!a.collaborators || a.collaborators.length === 0) continue;
+      const before = a.collaborators.length;
+      a.collaborators = a.collaborators.filter(function(c) {
+        return typeof c === 'string' ? c.toLowerCase() !== a.name.toLowerCase() : c.name.toLowerCase() !== a.name.toLowerCase();
+      });
+      if (a.collaborators.length !== before) await putArtist(a);
+    }
+    // One-time migration: lowercase all normalizedKeys and merge case-variant duplicates
+    if (!preSyncInfo?.keysLowered) {
+      const allForMerge = await getAll();
+      const byNorm = new Map();
+      for (const a of allForMerge) {
+        const norm = a.name.toLowerCase();
+        if (!byNorm.has(norm)) byNorm.set(norm, []);
+        byNorm.get(norm).push(a);
+      }
+      for (const [norm, group] of byNorm) {
+        if (group.length < 2) {
+          // Single entry: just lowercase its key
+          const a = group[0];
+          const oldKey = a.normalizedKey || a.name;
+          const lowered = oldKey.toLowerCase();
+          if (lowered !== oldKey) {
+            a.normalizedKey = lowered;
+            await deleteArtist(oldKey);
+            await putArtist(a);
+          }
+          continue;
+        }
+        // Multiple entries: merge into the one with the best data
+        group.sort(function(x, y) { return (y.events?.length || 0) - (x.events?.length || 0); });
+        const keep = group[0];
+        const keepOldKey = keep.normalizedKey || keep.name;
+        keep.normalizedKey = norm;
+        for (let i = 1; i < group.length; i++) {
+          const mergeA = group[i];
+          if (mergeA.events) {
+            if (!keep.events) keep.events = [];
+            for (const ev of mergeA.events) {
+              const key = `${ev.date}|${ev.venue || ''}|${(ev.time || '').replace(/[^\d.:]/g, '')}`;
+              if (!keep.events.some(function(e) { return `${e.date}|${e.venue || ''}|${(e.time || '').replace(/[^\d.:]/g, '')}` === key; })) {
+                keep.events.push(ev);
+              }
+            }
+          }
+          if (mergeA.venues) {
+            if (!keep.venues) keep.venues = [];
+            for (const v of mergeA.venues) {
+              const key = v.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+              if (!keep.venues.some(function(w) { return w.name.toLowerCase().replace(/[^a-z0-9]/g, '') === key; })) {
+                keep.venues.push(v);
+              } else {
+                const existing = keep.venues.find(function(w) { return w.name.toLowerCase().replace(/[^a-z0-9]/g, '') === key; });
+                existing.count = (existing.count || 0) + (v.count || 0);
+              }
+            }
+          }
+          if (mergeA.collaborators) {
+            if (!keep.collaborators) keep.collaborators = [];
+            for (const c of mergeA.collaborators) {
+              if (!keep.collaborators.some(function(kc) { return (typeof kc === 'string' ? kc : kc.name).toLowerCase() === (typeof c === 'string' ? c : c.name).toLowerCase(); })) {
+                keep.collaborators.push(c);
+              }
+            }
+          }
+          if (mergeA.instruments) {
+            if (!keep.instruments) keep.instruments = [];
+            for (const inst of mergeA.instruments) {
+              if (!keep.instruments.some(function(ki) { return ki.name.toLowerCase() === inst.name.toLowerCase(); })) {
+                keep.instruments.push(inst);
+              }
+            }
+          }
+          if (mergeA.genres) {
+            if (!keep.genres) keep.genres = [];
+            for (const g of mergeA.genres) {
+              if (!keep.genres.includes(g)) keep.genres.push(g);
+            }
+          }
+          if (mergeA.links) {
+            if (!keep.links) keep.links = {};
+            for (const [platform, url] of Object.entries(mergeA.links)) {
+              if (!keep.links[platform]) keep.links[platform] = url;
+            }
+          }
+          await deleteArtist(mergeA.normalizedKey || mergeA.name);
+        }
+        await deleteArtist(keepOldKey);
+        await putArtist(keep);
+      }
+      await setSyncInfo({ ...preSyncInfo, keysLowered: true });
+    }
+    // Silently purge any non-artist entries (instruments, noise words, etc.)
+    const allRaw = await getAll();
+    const badKeys = allRaw.filter(a => looksLikeNonArtist(a.name) || isSeriesTitle(a.name)).map(a => a.normalizedKey);
+    for (const k of badKeys) await deleteArtist(k);
+    // Normalize any un-expanded instrument abbreviations in DB
+    for (const a of allRaw) {
+      if (badKeys.includes(a.normalizedKey)) continue;
+      if (!a.instruments || a.instruments.length === 0) continue;
+      let changed = false;
+      for (const inst of a.instruments) {
+        const expanded = expandSingleInstrument(inst.name);
+        if (expanded !== inst.name) { inst.name = expanded; changed = true; }
+      }
+      if (changed) await putArtist(a);
+    }
+  }
+
   function createEmptyArtist(normalizedKey, displayName) {
     return {
       name: displayName,
@@ -598,6 +721,7 @@ function normalizeForDedup(name) {
     upsertFromEvent,
     dedupEvents,
     rebuildCounts,
+    maintain,
     getSyncInfo,
     setSyncInfo,
     createEmptyArtist,

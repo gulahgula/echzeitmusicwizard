@@ -1,1868 +1,662 @@
+// echtzeitmusik dashboard: one set of listings, five views on it, and one
+// artist panel that opens from anywhere.
 document.addEventListener('DOMContentLoaded', () => {
-  const filterButtons = document.querySelectorAll('.filter-bar button');
-  const loading = document.getElementById('loading');
-  const errorEl = document.getElementById('error');
-  const main = document.querySelector('main');
-  const artistList = document.getElementById('artist-list');
-  const artistFilter = document.getElementById('artist-filter');
-  const overviewText = document.getElementById('overview-text');
-  const kwContainer = document.getElementById('kw-container');
-  const followList = document.getElementById('follow-list');
-  const followCount = document.getElementById('follow-count');
+  const CALENDAR = 'https://echtzeitmusik.de/index.php?page=calendar&filter=all';
+  // Address of the hosted calendar feed (see feed/README.md). Empty: only the download is offered.
+  const FEED_URL = '';
+  const { artistKey } = Insights;
 
-  // Response cache (5 min TTL)
-  const responseCache = {};
+  const $ = id => document.getElementById(id);
+  const view = $('view'), panel = $('panel'), notice = $('notice');
 
-  function getCached(url) {
-    const entry = responseCache[url];
-    if (entry && Date.now() - entry.time < 5 * 60 * 1000) return entry.data;
-    return null;
+  let shows = [];              // upcoming listings, enriched
+  let archive = [];            // catalogue records
+  let scene = Insights.buildScene([]);
+  let watched = [];            // names as stored
+  let followed = new Set();    // their keys
+  let liked = [];              // instruments and genres picked on "For you"
+  let music = {};              // key → { status, links } found on MusicBrainz
+  let remind = true;
+  let loaded = false;
+  let openArtist = '';
+  let panelOpener = null;
+  let map = null;
+  const expanded = new Set();  // listing ids whose details are open
+  const busy = new Set();      // artists being looked up
+
+  // ── Small helpers ────────────────────────────────────────────────────────
+  // Elements are built here, never from HTML strings: listing text is foreign.
+  function h(tag, props, ...children) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v == null || v === false) continue;
+      if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (k === 'class') el.className = v;
+      else if (k === 'value') el.value = v;
+      else el.setAttribute(k, v === true ? '' : v);
+    }
+    el.append(...children.flat(Infinity).filter(c => c != null && c !== false && c !== ''));
+    return el;
+  }
+  const ext = (href, label, cls) => h('a', { href: normalizeUrl(href), target: '_blank', rel: 'noopener', class: cls }, label);
+  const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  const dayStart = (d = new Date()) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+  const isoDay = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  function dayLabel(d) {
+    const diff = Math.round((dayStart(d) - dayStart()) / 864e5);
+    const date = d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+    return diff === 0 ? `Tonight, ${date}` : diff === 1 ? `Tomorrow, ${date}` : date;
+  }
+  const shortDay = d => d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+  const clock = ev => ev.time.replace('.', ':');
+  function toast(text) {
+    const el = h('div', { class: 'toast' }, text);
+    $('toasts').append(el);
+    setTimeout(() => el.remove(), 5000);
+  }
+  function seg(label, options, current, onpick) {
+    return h('div', { class: 'seg', role: 'group', 'aria-label': label }, options.map(([id, text]) =>
+      h('button', { type: 'button', 'aria-pressed': String(id === current), onclick: () => onpick(id) }, text)));
+  }
+  function select(label, first, values, current, onpick) {
+    const el = h('select', { 'aria-label': label, onchange: () => onpick(el.value) },
+      h('option', { value: '' }, first), values.map(v => h('option', { value: v }, v)));
+    el.value = current || '';
+    return el;
+  }
+  function saveFile(name, type, text) {
+    const url = URL.createObjectURL(new Blob([text], { type }));
+    const a = h('a', { href: url, download: name });
+    document.body.append(a); a.click(); a.remove(); URL.revokeObjectURL(url);
   }
 
-  function setCache(url, data) {
-    responseCache[url] = { data, time: Date.now() };
+  // ── Where we are: #view?key=value ────────────────────────────────────────
+  const RANGES = [['today', 'Tonight'], ['tomorrow', 'Tomorrow'], ['next7', '7 days'], ['month', '30 days'], ['all', 'All']];
+  function route() {
+    const [name, query] = location.hash.slice(1).split('?');
+    const p = Object.fromEntries(new URLSearchParams(query || ''));
+    // Addresses used by the popup, notifications and older versions.
+    if (RANGES.some(([id]) => id === name)) return { name: 'shows', p: { range: name, ...p } };
+    if (name === 'following') return { name: 'foryou', p };
+    if (name === 'catalogue') return { name: 'artists', p: { scope: 'archive', ...p } };
+    return { name: VIEWS[name] ? name : 'foryou', p };
+  }
+  function link(name, p = {}) {
+    const q = new URLSearchParams(Object.entries(p).filter(([, v]) => v)).toString();
+    return `#${name}${q ? `?${q}` : ''}`;
+  }
+  const go = (name, p) => { location.hash = link(name, p); };
+  // Change a filter without filling the back button with every step.
+  function refine(p) {
+    const r = route();
+    history.replaceState(null, '', link(r.name, { ...r.p, ...p }));
+    render();
   }
 
-  // Collapsible following section
-  document.getElementById('following-header').addEventListener('click', () => {
-    const header = document.getElementById('following-header');
-    const content = document.getElementById('following-content');
-    header.classList.toggle('collapsed');
-    content.classList.toggle('collapsed');
-  });
+  // ── Following ────────────────────────────────────────────────────────────
+  function setWatched(list) {
+    watched = [...new Set((list || []).map(n => normalizeArtistName(n)))];
+    followed = new Set(watched.map(artistKey));
+  }
+  const nameOf = key => scene.people.get(key)?.name
+    || shows.flatMap(s => s.artists).find(a => a.key === key)?.name
+    || archive.find(r => artistKey(r.name) === key)?.name
+    || watched.find(n => artistKey(n) === key) || key;
 
-  let events = [];
-  let artistMap = {};
-  let fullArtistMap = {};
-  let watchedArtists = [];
-  let currentFilter = 'month';
-  // Collaborators are sourced from the ARCHIVE (all stored events), not the live
-  // feed, and only surface once a pair has shared a SET in 2+ different events
-  // (collection is per performance block, so same-set is the pairing unit).
-  const COLLAB_MIN_SHARED = 2;
-  let collabIndex = new Map();
-  let keywordFilter = null;
-  let expandedArtist = null;
-  let calDate = new Date();
-  
-
-  async function initAnalysis() {
-    const result = await chrome.storage.local.get(['watchedArtists']);
-    watchedArtists = [...new Set((result.watchedArtists || []).map(n => normalizeArtistName(n)))];
-
-    // One-time repair: a past bug wrote the catalogue's lowercased
-    // normalizedKey ("antonio borghini") into watchedArtists instead of the
-    // display name ("Antonio Borghini"). Lookups elsewhere (artistMap[name],
-    // watchedArtists.includes(normalizeArtistName(name))) are exact-case, so
-    // a corrupted entry silently breaks "Following" and disappears from the
-    // calendar. Recover proper casing from the catalogue, keyed by the same
-    // lowercased normalizedKey the bug wrote.
-    if (typeof CatalogueDB !== 'undefined' && watchedArtists.length > 0) {
-      for (let i = 0; i < watchedArtists.length; i++) {
-        const entry = watchedArtists[i];
-        if (entry === entry.toLowerCase() && entry !== entry.toUpperCase()) {
-          try {
-            const record = await CatalogueDB.getArtist(entry.toLowerCase());
-            if (record?.name) watchedArtists[i] = normalizeArtistName(record.name);
-          } catch (e) { /* catalogue unavailable — leave as-is */ }
-        }
-      }
-      watchedArtists = [...new Set(watchedArtists)];
-    }
-
-    if (watchedArtists.join(',') !== (result.watchedArtists || []).join(',')) {
-      chrome.storage.local.set({ watchedArtists });
-    }
-
-    // Read filter from URL hash (e.g. #today)
-    const hashFilter = location.hash.replace('#', '');
-    const validFilters = ['today', 'tomorrow', 'next7', 'month', 'all', 'following', 'calendar', 'catalogue'];
-    if (hashFilter && validFilters.includes(hashFilter)) {
-      currentFilter = hashFilter;
-      document.querySelectorAll('.filter-bar button').forEach(b => {
-        b.classList.toggle('active', b.dataset.filter === currentFilter);
-      });
-    }
-
-    loadAndAnalyze(currentFilter);
+  async function toggleFollow(key) {
+    const name = nameOf(key);
+    const now = !followed.has(key);
+    const stored = (await chrome.storage.local.get('watchedArtists')).watchedArtists || [];
+    const list = stored.filter(n => artistKey(n) !== key);
+    if (now) list.push(normalizeArtistName(name));
+    setWatched(list);
+    await chrome.storage.local.set({ watchedArtists: watched });
+    refresh();
+    if (!now) { toast(`You no longer follow ${name}`); return; }
+    const next = showsOf(key)[0];
+    toast(next ? `Following ${name}. Next: ${shortDay(next.start)}, ${next.venueName}` : `Following ${name}. No shows listed yet`);
+    chrome.runtime.sendMessage({ action: 'artistFollowed', name: normalizeArtistName(name) }).catch(() => {});
+  }
+  const showsOf = key => shows.filter(s => s.artists.some(a => a.key === key));
+  function followButton(key, quiet = false) {
+    const on = followed.has(key);
+    return h('button', { type: 'button', class: `btn${on || quiet ? '' : ' primary'}`, 'aria-pressed': on ? 'true' : null, 'data-focus': `follow-${key}`,
+      'aria-label': `${on ? 'Unfollow' : 'Follow'} ${nameOf(key)}`, onclick: () => toggleFollow(key) }, on ? 'Following' : 'Follow');
   }
 
-  chrome.storage.onChanged.addListener((changes) => {
-    if (changes.watchedArtists) {
-      watchedArtists = changes.watchedArtists.newValue || [];
-      renderArtistTable();
-      renderFollowing();
-      if (currentFilter === 'calendar') renderCalendar();
-    }
-  });
-
-  function renderFollowing() {
-    followCount.textContent = `(${watchedArtists.length})`;
-    if (watchedArtists.length === 0) {
-      followList.innerHTML = '';
-      document.getElementById('no-follows').classList.remove('hidden');
-      return;
-    }
-    document.getElementById('no-follows').classList.add('hidden');
-
-    followList.innerHTML = watchedArtists.map(name => {
-      const data = artistMap[name];
-      const nextEv = data ? data.events[0] : null;
-      const nextInfo = nextEv ? `${nextEv.dateStr} ${nextEv.time} · ${nextEv.venueName}` : 'No upcoming concerts found';
-      return `<div class="follow-row">
-        <div>
-          <div class="follow-name">${escapeHtml(name)}</div>
-          <div class="follow-meta">${escapeHtml(nextInfo)}</div>
-        </div>
-        <span class="follow-toggle followed" data-artist="${escapeHtml(name)}">✓ Following</span>
-      </div>`;
-    }).join('');
-
-    followList.querySelectorAll('.follow-toggle').forEach(el => {
-      el.addEventListener('click', (e) => {
-        e.preventDefault();
-        const name = el.dataset.artist;
-        watchedArtists = watchedArtists.filter(a => a !== name);
-        chrome.storage.local.set({ watchedArtists });
-        renderFollowing();
-        renderArtistTable();
-      });
-    });
+  // ── Music links ──────────────────────────────────────────────────────────
+  const PLATFORMS = [['bandcamp', 'Bandcamp'], ['soundcloud', 'SoundCloud'], ['youtube', 'YouTube'], ['spotify', 'Spotify'], ['website', 'Website']];
+  function musicOf(key) {
+    const name = nameOf(key), links = {};
+    const add = from => PLATFORMS.forEach(([id]) => { if (!links[id] && from && from[id]) links[id] = from[id]; });
+    showsOf(key).forEach(s => add(s.artists.find(a => a.key === key).links));
+    // Older versions stored guesses in the archive; keep only addresses that carry the name.
+    const old = archive.find(r => artistKey(r.name) === key)?.links || {};
+    add(Object.fromEntries(Object.entries(old).filter(([, url]) => url && isOwnUrl(name, url))));
+    const found = music[key];
+    if (found) add(found.links);
+    return { links: PLATFORMS.filter(([id]) => links[id]).map(([id, label]) => ({ label, url: links[id] })), status: found?.status || '' };
   }
-
-  filterButtons.forEach(btn => {
-    btn.addEventListener('click', () => {
-      filterButtons.forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      currentFilter = btn.dataset.filter;
-      loadAndAnalyze(currentFilter);
-    });
-  });
-
-  artistFilter.addEventListener('input', () => renderArtistTable());
-
-  document.getElementById('export-data').addEventListener('click', e => {
-    e.preventDefault();
-    exportAnalysisData();
-  });
-
-  document.getElementById('open-about').addEventListener('click', e => {
-    e.preventDefault();
-    chrome.tabs.create({ url: chrome.runtime.getURL('about/about.html') });
-  });
-
-  async function loadAndAnalyze(filter) {
-    loading.classList.remove('hidden');
-    errorEl.classList.add('hidden');
-    main.classList.add('hidden');
-    document.getElementById('top-artists').classList.remove('hidden');
-    expandedArtist = null;
-
-    // Catalogue tab: load from IndexedDB, no fetch needed
-    if (filter === 'catalogue') {
-      await renderCatalogue();
-      loading.classList.add('hidden');
-      main.classList.remove('hidden');
-      return;
-    }
-
-    const isCalendar = filter === 'calendar';
-    const isFollowing = filter === 'following';
-    const fetchFilter = (isFollowing || isCalendar) ? 'all' : filter;
-    const url = `https://echtzeitmusik.de/index.php?page=calendar&filter=${fetchFilter}`;
-
-    try {
-      let html = getCached(url);
-      if (!html) {
-        const res = await fetch(url);
-        const buf = await res.arrayBuffer();
-        const dec = new TextDecoder('windows-1252');
-        html = fixMojibake(dec.decode(buf));
-        setCache(url, html);
+  const searches = name => {
+    const q = encodeURIComponent(name);
+    return [['Bandcamp', `https://bandcamp.com/search?q=${q}`], ['SoundCloud', `https://soundcloud.com/search?q=${q}`], ['YouTube', `https://www.youtube.com/results?search_query=${q}`]];
+  };
+  async function lookUp(keys) {
+    const todo = keys.filter(k => !music[k] && !busy.has(k));
+    todo.forEach(k => busy.add(k));
+    refresh();
+    let failed = false;
+    for (const key of todo) {
+      try {
+        if (failed) continue;
+        const instruments = scene.people.get(key)?.instruments || [];
+        const found = await Insights.findMusic(nameOf(key), instruments);
+        music[key] = { status: found.status, links: found.links };
+        await chrome.storage.local.set({ artistMusic: music });
+      } catch (e) {
+        failed = true;
+        toast('MusicBrainz is not answering right now. Try again in a few minutes.');
+      } finally {
+        busy.delete(key);
+        refresh();
       }
-      const doc = new DOMParser().parseFromString(html, 'text/html');
-
-      const allParseEvents = parseEvents(doc);
-
-      // Auto-collect ALL artists from events into local catalogue
-      collectAllArtists(allParseEvents).catch(() => {});
-
-      // Load archive-derived collaborators (3+ shared events) for card display.
-      await loadCollabIndex();
-
-      if (isCalendar) {
-        events = allParseEvents;
-        renderCalendar();
-        main.classList.remove('hidden');
-        return;
-      }
-
-      if (isFollowing && watchedArtists.length > 0) {
-        events = allParseEvents.filter(ev =>
-          watchedArtists.some(a => matchesArtist(ev.infoText, a))
-        );
-        artistMap = buildArtistMap(events);
-        const filteredMap = {};
-        watchedArtists.forEach(name => {
-          if (artistMap[name]) filteredMap[name] = artistMap[name];
-        });
-        artistMap = filteredMap;
-      } else if (isFollowing) {
-        events = [];
-        artistMap = {};
-      } else {
-        events = allParseEvents;
-        artistMap = buildArtistMap(allParseEvents);
-      }
-
-      // Build full artist map for detail view (all upcoming events)
-      if (isCalendar) {
-        fullArtistMap = {};
-      } else if (fetchFilter === 'all') {
-        fullArtistMap = buildArtistMap(allParseEvents);
-      } else {
-        try {
-          const fullUrl = `https://echtzeitmusik.de/index.php?page=calendar&filter=all`;
-          let fullHtml = getCached(fullUrl);
-          if (!fullHtml) {
-            const res = await fetch(fullUrl);
-            const buf = await res.arrayBuffer();
-            const dec = new TextDecoder('windows-1252');
-            fullHtml = fixMojibake(dec.decode(buf));
-            setCache(fullUrl, fullHtml);
-          }
-          const fullDoc = new DOMParser().parseFromString(fullHtml, 'text/html');
-          fullArtistMap = buildArtistMap(parseEvents(fullDoc));
-        } catch (e) {
-          fullArtistMap = {};
-        }
-      }
-
-      renderOverview(events, artistMap);
-      renderArtistTable();
-      renderFollowing();
-
-      document.querySelectorAll('#calendar-section, #catalogue-section').forEach(el => el.classList.add('hidden'));
-      document.querySelectorAll('#overview, #keywords-section, #top-artists, #following-section').forEach(el => el.classList.remove('hidden'));
-      main.classList.remove('hidden');
-    } catch (err) {
-      showError('Failed to load: ' + err.message);
-    } finally {
-      loading.classList.add('hidden');
     }
   }
-
-  function parseEvents(doc) {
-    const anchors = doc.querySelectorAll('a[name^="centry."]');
-    const result = [];
-
-    for (const anchor of anchors) {
-      const tr1 = anchor.parentElement?.parentElement;
-      if (!tr1 || tr1.tagName !== 'TR') continue;
-      const tr2 = tr1.nextElementSibling;
-      const tr3 = tr2?.nextElementSibling;
-      if (!tr2 || !tr3) continue;
-
-      const day = (tr1.querySelector('td.datum:nth-child(2)')?.textContent || '').replace(/\D/g, '');
-      const month = (tr1.querySelector('td.datum:nth-child(3)')?.textContent || '').replace(/\D/g, '');
-      const sourceYear = (tr1.querySelector('td.datum:nth-child(4)')?.textContent || '').replace(/\D/g, '');
-      const dateStr = buildDateStr(day, month, sourceYear);
-
-      const addressDiv = tr1.querySelector('.calender-entry-address');
-      const address = addressDiv?.textContent?.replace(/\s+/g, ' ').trim() || '';
-
-      const timeTable = tr2.querySelector('table');
-      let dayOfWeek = '', time = '';
-      if (timeTable) {
-        dayOfWeek = timeTable.querySelector('td:first-child')?.textContent?.trim() || '';
-        time = timeTable.querySelector('td:last-child')?.textContent?.trim() || '';
-      }
-
-      const venueTd = tr3.querySelector('.name-box');
-      // "PANDA<br>platforma": without this textContent glues the words together
-      venueTd?.querySelectorAll('br').forEach(el => el.replaceWith(' '));
-      let venueName = '', venueHref = '';
-      if (venueTd) {
-        const link = venueTd.querySelector('a');
-        if (link) {
-          venueName = fixVenueSpacing(link.textContent?.replace(/\s+/g, ' ').trim() || '');
-          venueHref = link.getAttribute('href') || '';
-        } else {
-          venueName = fixVenueSpacing(venueTd.textContent?.replace(/\s+/g, ' ').trim() || '');
-        }
-      }
-
-      const infoDiv = tr3.querySelector('.calender-entry-info');
-      const rawText = infoDiv ? (infoDiv.textContent || '') : '';
-      const infoHTML = (infoDiv ? infoDiv.innerHTML : '')
-        .replace(/[\u2018\u2019\u201A\u201B\u2032\u2035]/g, "'")
-        .replace(/[\u201C\u201D\u201E\u201F\u2033\u2036]/g, '"');
-      const infoText = rawText
-        .replace(/[\u2018\u2019\u201A\u201B\u2032\u2035]/g, "'")
-        .replace(/[\u201C\u201D\u201E\u201F\u2033\u2036]/g, '"')
-        .trim();
-
-      // Extract all artist links from infoHTML
-      const artistLinks = extractArtistLinks(infoHTML, infoText);
-
-      result.push({ dateStr, dayOfWeek, time, address, venueName, venueHref, infoText, infoHTML, artistLinks });
+  // What we know about one artist's music, in words that say how sure we are.
+  function musicLine(key) {
+    const { links, status } = musicOf(key), name = nameOf(key);
+    if (busy.has(key)) return h('span', { class: 'muted' }, 'Looking…');
+    if (links.length) {
+      return [links.map(l => ext(l.url, l.label)), status === 'unsure' && h('span', { class: 'muted small' }, 'Same name, but check that it is the same person')];
     }
-
-    learnSeriesTitles(result.map(ev => ev.infoText));
-    return result;
+    const search = [h('span', { class: 'muted small' }, status === 'several' ? 'Several people have this name. Search:' : status ? 'No page found. Search:' : 'Search:'),
+      searches(name).map(([label, url]) => ext(url, label, 'small'))];
+    return search;
   }
 
-  function isNoiseLine(line) {
-    const l = line.toLowerCase().trim();
-    if (l.length < 2) return true;
+  // ── One listing ──────────────────────────────────────────────────────────
+  function person(a) {
+    const on = followed.has(a.key);
+    return h('button', { type: 'button', class: `person${on ? ' on' : ''}`, 'data-focus': `person-${a.key}`, onclick: e => showArtist(a.key, e.currentTarget) },
+      h('span', { class: 'n' }, a.name), on && h('span', { class: 'i' }, 'following'),
+      a.instruments.length > 0 && h('span', { class: 'i' }, a.instruments.join(', ')));
+  }
+  function showCard(ev, { reasons = [], lead = false, date = false } = {}) {
+    const acts = ev.artists.filter(a => a.isAct), people = ev.artists.filter(a => !a.isAct);
+    const open = expanded.has(ev.id);
+    const visible = open ? people : people.filter((a, i) => i < 8 || followed.has(a.key));
+    const title = acts.length ? acts.map(a => a.name).join(' / ')
+      : people.length ? '' : (ev.infoText.split('\n').find(l => l.trim()) || ev.venueName).trim();
+    const flip = () => { if (open) expanded.delete(ev.id); else expanded.add(ev.id); refresh(); };
+    const body = h('div', null,
+      title && h('h3', { class: 'act' }, title),
+      people.length > 0 && h('div', { class: 'lineup' }, visible.map(person),
+        visible.length < people.length && h('button', { type: 'button', class: 'link', onclick: flip }, `and ${people.length - visible.length} more`)),
+      h('p', { class: 'where' }, h('button', { type: 'button', onclick: () => go('shows', { range: 'all', venue: ev.venueName }) }, ev.venueName), ev.address && `, ${ev.address}`),
+      reasons.length > 0 && h('ul', { class: 'why', 'aria-label': 'Why this show' }, reasons.map(r => h('li', null, r.text))),
+      h('div', { class: 'acts' },
+        h('button', { type: 'button', class: 'link', 'aria-expanded': String(open), 'data-focus': `open-${ev.id}`, onclick: flip }, open ? 'Close' : people.length ? 'Details and music' : 'Details'),
+        h('button', { type: 'button', class: 'link', onclick: () => downloadICS(ev) }, 'Add to calendar'),
+        ext(ev.mapHref || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${ev.venueName} ${ev.address}`)}`, 'Directions'),
+        ev.venueWeb && ext(ev.venueWeb, 'Venue website')),
+      open && details(ev, people));
+    return h('article', { class: `show${lead ? ' lead' : ''}` },
+      h('div', { class: 'when' }, h('b', null, clock(ev)), date && h('span', null, shortDay(ev.start)), ev.freeEntry && h('span', { class: 'free' }, 'Free entry')),
+      body);
+  }
+  function details(ev, people) {
+    const note = h('div', { class: 'note' });
+    renderSanitizedHtml(note, ev.infoHTML);
+    const unknown = people.map(a => a.key).filter(k => !musicOf(k).links.length && !music[k] && !busy.has(k));
+    return h('div', { class: 'more' },
+      people.length > 0 && [
+        h('h3', null, 'Listen before you go'),
+        h('ul', { class: 'music' }, people.map(a => h('li', null, h('span', null, a.name), musicLine(a.key)))),
+        unknown.length > 0 && h('div', { class: 'acts' },
+          h('button', { type: 'button', class: 'btn', onclick: () => lookUp(unknown) }, `Find music for ${plural(unknown.length, 'artist')}`),
+          h('span', { class: 'muted small' }, 'Asks MusicBrainz, an open music database. Only the names are sent.')),
+      ],
+      h('h3', null, 'From the listing'), note);
+  }
 
-    // Lines starting with noise words (prepositions, articles, pronouns, etc.)
-    const STARTER_NOISE = [
-      'in', 'on', 'at', 'by', 'from', 'with', 'for', 'the', 'a', 'an', 'of', 'to',
-      'as', 'is', 'are', 'was', 'were', 'be', 'been', 'been', 'this', 'that', 'these', 'those',
-      'its', 'their', 'our', 'your', 'his', 'her', 'all', 'each', 'every', 'some', 'any',
-      'no', 'not', 'only', 'just', 'also', 'very', 'more', 'most', 'less', 'few',
-      'such', 'same', 'other', 'another', 'between', 'through', 'during', 'before', 'after',
-      'above', 'below', 'under', 'over', 'out', 'off', 'up', 'down', 'into', 'onto', 'upon',
-      'within', 'without', 'along', 'among', 'about', 'around', 'behind', 'beyond', 'inside',
-      'outside', 'toward', 'across', 'against', 'beneath', 'beside', 'besides', 'past',
-      'throughout', 'und', 'die', 'der', 'das', 'ein', 'eine', 'einen', 'einer', 'eines',
-      'dem', 'den', 'des', 'mit', 'nach', 'bei', 'aus', 'vor', 'seit', 'bis', 'durch',
-      'für', 'gegen', 'ohne', 'um', 'her', 'hin', 'auf', 'ab', 'an', 'ausser', 'innerhalb',
-      'ausserhalb', 'trotz', 'während', 'wegen', 'statt', 'zum', 'zur', 'vom', 'beim', 'im',
-      'am', 'ins', 'ans', 'hinter', 'neben', 'zwischen', 'oben', 'unten', 'vorn', 'hinten',
-      'there', 'here', 'where', 'when', 'why', 'how', 'what', 'which', 'who', 'whether',
-      'if', 'while', 'although', 'though', 'because', 'since', 'unless', 'until', 'so',
-      'than', 'including', 'excluding', 'regarding', 'concerning', 'considering',
-      'following', 'regardless', 'apart', 'except',
+  // ── Views ────────────────────────────────────────────────────────────────
+  const upcoming = () => shows.filter(s => s.start.getTime() > Date.now() - 2 * 36e5);
+  function inRange(ev, range) {
+    const today = dayStart();
+    const [from, to] = { today: [0, 1], tomorrow: [1, 2], next7: [0, 7], month: [0, 30] }[range] || [0, 9999];
+    return ev.start >= addDays(today, from) && ev.start < addDays(today, to);
+  }
+  const head = (title, text, ...extra) => h('div', { class: 'head' }, h('div', null, h('h1', null, title), text && h('p', null, text)), extra);
+
+  // Sounds worth offering as a taste: the ones most listings share.
+  function commonSounds(n) {
+    const count = new Map();
+    for (const s of shows) for (const v of new Set(s.artists.flatMap(a => [...a.instruments, ...a.genres]))) count.set(v, (count.get(v) || 0) + 1);
+    return [...count].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, n).map(([v]) => v);
+  }
+
+  function forYou(p) {
+    const all = upcoming();
+    const range = p.range || (all.some(s => inRange(s, 'today')) ? 'today' : 'next7');
+    const pool = all.filter(s => inRange(s, range));
+    const ranked = Insights.rankShows(pool, { followed, liked, scene });
+    const fits = ranked.filter(r => r.score > 0), rest = ranked.filter(r => !r.score);
+    const hasTaste = followed.size > 0 || liked.length > 0;
+    const when = { today: 'tonight', tomorrow: 'tomorrow', next7: 'in the next 7 days', month: 'in the next 30 days', all: 'in the calendar' }[range];
+    const title = range === 'today' ? 'Tonight for you' : 'For you';
+    const text = !hasTaste ? `${plural(pool.length, 'show')} ${when}. Follow artists or pick sounds, and the best matches move to the top.`
+      : fits.length ? `${fits.length} of ${plural(pool.length, 'show')} ${when} ${fits.length === 1 ? 'matches' : 'match'} your taste.`
+      : `${plural(pool.length, 'show')} ${when}, none close to your taste.`;
+    const dated = range !== 'today' && range !== 'tomorrow';
+    const later = !fits.length && range !== 'all' && hasTaste
+      ? Insights.rankShows(all.filter(s => !inRange(s, range)), { followed, liked, scene }).filter(r => r.score > 0).sort((a, b) => a.ev.start - b.ev.start)[0] : null;
+    const nextOf = [...followed].map(key => ({ key, next: showsOf(key).find(s => s.start > Date.now()) }))
+      .sort((a, b) => (a.next ? a.next.start : Infinity) - (b.next ? b.next.start : Infinity));
+    const sounds = [...new Set([...liked, ...commonSounds(18)])];
+
+    return [
+      head(title, text, seg('When', RANGES, range, id => refine({ range: id }))),
+      h('div', { class: 'split' },
+        h('div', null,
+          fits.map((r, i) => showCard(r.ev, { reasons: r.reasons, lead: i === 0, date: dated })),
+          later && h('div', null, h('h2', null, 'Next show that fits'), showCard(later.ev, { reasons: later.reasons, lead: true, date: true })),
+          rest.length > 0 && h('section', { style: fits.length || later ? 'margin-top:34px' : null },
+            hasTaste && h('h2', null, fits.length ? 'Also on' : 'All shows'),
+            rest.slice(0, 12).map(r => showCard(r.ev, { date: dated })),
+            rest.length > 12 && h('p', { style: 'margin-top:16px' }, h('a', { href: link('shows', { range }) }, `See all ${pool.length} shows`))),
+          !pool.length && h('div', { class: 'empty' }, h('h2', null, `Nothing listed ${when}`), h('p', null, 'Look a little further ahead.'),
+            h('button', { type: 'button', class: 'btn primary', onclick: () => refine({ range: 'month' }) }, 'Show the next 30 days'))),
+        h('div', { class: 'side' },
+          h('section', null, h('h2', null, 'Artists you follow'),
+            nextOf.length ? h('ul', { class: 'follows' }, nextOf.map(({ key, next }) => h('li', null,
+              h('button', { type: 'button', onclick: e => showArtist(key, e.currentTarget) }, nameOf(key)),
+              h('small', null, next ? shortDay(next.start) : 'no show listed'))))
+              : h('p', { class: 'muted' }, 'Nobody yet. Open any name and press Follow.'),
+            h('label', { class: 'check', style: 'margin-top:10px' },
+              h('input', { type: 'checkbox', checked: remind, onchange: e => { remind = e.target.checked; chrome.storage.local.set({ notifMode: remind ? 'on' : 'off' }); } }),
+              'Remind me before their shows')),
+          h('section', null, h('h2', null, 'Sounds you like'),
+            h('p', { class: 'muted small' }, 'Shows with these rank higher.'),
+            h('div', { class: 'chips' }, sounds.map(s => h('button', {
+              type: 'button', class: 'chip', 'aria-pressed': String(liked.includes(s)), 'data-focus': `like-${s}`,
+              onclick: () => { liked = liked.includes(s) ? liked.filter(x => x !== s) : [...liked, s]; chrome.storage.local.set({ likedSounds: liked }); refresh(); },
+            }, s)))))),
     ];
-    const firstW = l.split(/[\s,;:]+/)[0];
-    if (STARTER_NOISE.includes(firstW)) return true;
+  }
 
-    // URLs
-    if (/https?:\/\//i.test(l)) return true;
-
-    // Dates, times
-    if (/^\d{1,2}\.?\s*\d{1,2}\.?\s*\d{2,4}/.test(l)) return true;
-    if (/^\d{1,2}:\d{2}/.test(l)) return true;
-
-    // Prices / currencies
-    if (/[€$£¥]/.test(l)) return true;
-    if (/^\d+[.,]\d{2}/.test(l)) return true;
-
-    // Quoted text (song titles, etc.)
-    if (/^["''']/.test(l)) return true;
-
-    // Lines with 4-digit years not part of a name range
-    if (/^\d{4}/.test(l)) return true;
-
-    // Common non-artist phrases (substring match)
-    const PHRASES = [
-      'doors', 'door ', 'admission', 'donation', 'ticket', 'tickets', 'entry',
-      'start at', 'begins at', 'music at', 'doors at',
-      'presented by', 'funded by', 'supported by', 'organized by',
-      'part of', 'in cooperation', 'in collaboration', 'in association',
-      'an event by', 'an event of', 'a program by', 'a programme by',
-      'im rahmen', 'eine veranstaltung', 'in zusammenarbeit',
-      'eintritt frei', 'eintritt:', 'kostenlos', 'free entrance', 'free entry',
-      'admission free', 'suggested donation', 'sliding scale',
-      'sign up', 'newsletter', 'more info', 'more information',
-      'record release', 'album release', 'debut album',
-      'this venue', 'wheelchair', 'not wheelchair',
-      'direction:', 'directions:', 'how to get',
-      'curation:', 'curated by', 'curators',
-      'registration', 'reservation', 'please register',
-      'doors open', 'box office',
-      'live at', 'live from', 'live in',
-      'featuring', 'feat.', 'special guests', 'with special',
-      'durchgehend', 'sonntage', 'loop-modus', 'loop mode',
-      'program', 'programme', 'lineup', 'schedule',
-      'price:', 'prices:', 'early bird', 'final release',
-      'funded by', 'gefördert', 'gef. von', 'mit freundlicher',
-      'tickets:', 'tickets ',
-      'info artists', 'info musicians',
-      'set 1:', 'set 2:', 'set 3:', 'first part:', 'second part:',
-      '-set 1-', '-set 2-', '-set 3-',
-      'duo:', 'solo:', 'trio:',
-      'doors at', 'doors:', 'music at',
-      'admission:', 'entry:', 'donations',
-      'und mehr', '+ guest', '+tba', 'tba -',
+  function showsView(p) {
+    const range = p.range || 'next7';
+    const all = upcoming();
+    const list = all.filter(s => inRange(s, range)
+      && (!p.venue || s.venueName === p.venue)
+      && (!p.sound || s.artists.some(a => [...a.instruments, ...a.genres].some(v => Insights.matchesSound(v, p.sound))))
+      && (!p.free || s.freeEntry));
+    const days = new Map();
+    list.forEach(s => { if (!days.has(s.day)) days.set(s.day, []); days.get(s.day).push(s); });
+    const filtered = p.venue || p.sound || p.free;
+    return [
+      head('Shows', `${plural(list.length, 'show')} at ${plural(new Set(list.map(s => s.venueName)).size, 'venue')}.`, seg('When', RANGES, range, id => refine({ range: id }))),
+      h('div', { class: 'bar' },
+        select('Venue', 'All venues', [...new Set(all.map(s => s.venueName))].sort((a, b) => a.localeCompare(b)), p.venue, v => refine({ venue: v })),
+        select('Sound', 'All sounds', [...new Set([p.sound, ...commonSounds(40)].filter(Boolean))].sort(), p.sound, v => refine({ sound: v })),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!p.free, onchange: e => refine({ free: e.target.checked ? '1' : '' }) }), 'Free entry only'),
+        filtered && h('button', { type: 'button', class: 'link', onclick: () => refine({ venue: '', sound: '', free: '' }) }, 'Clear filters')),
+      [...days.values()].map(group => h('section', { class: 'day' }, h('h2', null, dayLabel(group[0].start)), group.map(s => showCard(s)))),
+      !list.length && h('div', { class: 'empty' }, h('h2', null, 'No shows match'), h('p', null, filtered ? 'Try fewer filters or a longer period.' : 'Nothing is listed for this period yet.'),
+        h('button', { type: 'button', class: 'btn primary', onclick: () => refine({ range: 'all', venue: '', sound: '', free: '' }) }, 'Show everything')),
     ];
-    for (const p of PHRASES) {
-      if (l.includes(p)) return true;
+  }
+
+  function artistRows(scope) {
+    const rows = new Map();
+    const row = (key, name) => { if (!rows.has(key)) rows.set(key, { key, name, sounds: [], next: null, count: 0, last: '' }); return rows.get(key); };
+    for (const s of upcoming()) for (const a of s.artists) {
+      const r = row(a.key, a.name);
+      r.count++; r.next = r.next || s;
+      a.instruments.forEach(i => { if (!r.sounds.includes(i)) r.sounds.push(i); });
     }
-
-    // Line is purely a dash character (section break)
-    if (/^\s*[–—]\s*$/.test(l)) return true;
-
-    // Lines ending with common domain extensions (URLs without protocol)
-    if (/\.(org|com|de|net|eu|berlin|it|fr|uk|ch)\s*$/.test(l)) return true;
-
-    // Lines that are mostly numbers, punctuation, or special chars
-    const alphaRatio = (l.match(/[a-z\u00C0-\u024F]/g) || []).length / l.length;
-    if (alphaRatio < 0.3 && l.length > 3) return true;
-
-    return false;
-  }
-
-  function isFeaturingHeader(line) {
-    return /^(featuring|with|special guests?|including|presenting?|contributors?|line[- ]up|info artists|info musicians):?\s*$/i.test(line);
-  }
-
-  function extractNameByPattern(line) {
-    let name = null;
-
-    // Pattern: Name - X (dash)
-    let m = line.match(/^(.+?)\s+[-–—]\s+(.+)$/);
-    if (m) {
-      name = m[1].trim();
-      const after = m[2].trim();
-      // False-positive filter: if pre-dash name contains event-series words → reject
-      const bw = name.split(/\s+/);
-      if (bw.length >= 3) {
-        const mid = bw.slice(1, -1);
-        for (const w of mid) {
-          if (/^(of|for|in|at|zu|am|im|aus|von|und|mit|and)$/i.test(w)) return null;
-        }
+    if (scope !== 'soon') {
+      for (const rec of archive) {
+        if (looksLikeNonArtist(rec.name) || isSeriesTitle(rec.name)) continue;
+        const r = row(artistKey(rec.name), rec.name);
+        r.count = Math.max(r.count, (rec.events || []).length);
+        r.last = rec.lastSeen || '';
+        (rec.instruments || []).forEach(i => { if (!r.sounds.includes(i.name)) r.sounds.push(i.name); });
       }
-      // If pre-dash ends with known event-series suffix → reject
-      if (/ (Concerts|Series|Festival|Night|Edition|Biennial|Program|Programme|Session|Fest|Show|Week|Concert)$/i.test(name)) return null;
-      // If pre-dash is all-caps and long (band/event name) → skip
-      if (name === name.toUpperCase() && name.length > 8 && !name.includes('&')) return null;
-      return looksLikePersonName(name) ? name : null;
+      watched.forEach(n => row(artistKey(n), n));
     }
-
-    // Pattern: Name > X (greater-than)
-    m = line.match(/^(.+?)\s+>\s+(.+)$/);
-    if (m) { name = m[1].trim(); if (looksLikePersonName(name)) return name; }
-
-    // Pattern: Name (X) — parens
-    m = line.match(/^(.+?)\s*\(([^)]+)\)\s*$/);
-    if (m) { name = m[1].trim(); if (looksLikePersonName(name)) return name; }
-
-    // Pattern: Name : X (colon)
-    m = line.match(/^([A-Z\u00C0-\u024F][A-Za-z\u00C0-\u024F'.]+(?:\s+[A-Za-z\u00C0-\u024F'.]+){0,3})\s*:\s+(.+)$/);
-    if (m) {
-      name = m[1].trim();
-      const after = m[2].trim().toLowerCase();
-      // False-positive: colon followed by URL/price/digits → logistics
-      if (/^(https?:\/\/|www\.|\d)/.test(after)) return null;
-      if (looksLikePersonName(name)) return name;
-    }
-
-    // Pattern: Name | instrument (pipe)
-    m = line.match(/^(.+?)\s*\|\s+(.+)$/);
-    if (m) {
-      name = m[1].trim();
-      if (looksLikePersonName(name)) return name;
-    }
-
-    // Pattern: Name , X (comma, short line)
-    m = line.match(/^([A-Z\u00C0-\u024F][a-z\u00C0-\u024F]+(?:\s+[A-Za-z\u00C0-\u024F'.]+){0,3})\s*,\s+(.+)$/);
-    if (m && line.length < 90) {
-      name = m[1].trim();
-      const after = m[2].trim().toLowerCase();
-      // Comma followed by URL → not a name
-      if (/^https?:\/\//.test(after)) return null;
-      if (looksLikePersonName(name)) return name;
-    }
-
-    return null;
+    return [...rows.values()].filter(r => scope !== 'following' || followed.has(r.key));
+  }
+  function artistsView(p) {
+    const scope = p.scope || 'soon', sort = p.sort || 'next';
+    const q = foldDiacritics(p.q || '');
+    const rows = artistRows(scope);
+    const sounds = new Map();
+    rows.forEach(r => r.sounds.forEach(s => sounds.set(s, (sounds.get(s) || 0) + 1)));
+    const list = rows.filter(r => (!q || foldDiacritics(r.name).includes(q)) && (!p.sound || r.sounds.some(s => Insights.matchesSound(s, p.sound))))
+      .sort((a, b) => (sort === 'most' ? b.count - a.count : sort === 'next' ? (a.next ? a.next.start : Infinity) - (b.next ? b.next.start : Infinity) || 0 : 0) || a.name.localeCompare(b.name));
+    const cap = Number(p.show) || 100;
+    const box = h('input', { type: 'search', placeholder: 'Filter by name', 'aria-label': 'Filter by name', value: p.q || '', 'data-focus': 'artist-q', oninput: e => refine({ q: e.target.value, show: '' }) });
+    return [
+      head('Artists', { soon: `${plural(list.length, 'artist')} with a show coming up.`, archive: `${plural(list.length, 'artist')} seen since you installed the extension.`, following: `You follow ${plural(list.length, 'artist')}.` }[scope],
+        seg('Which artists', [['soon', 'Playing soon'], ['archive', 'Everyone seen'], ['following', 'Following']], scope, id => refine({ scope: id, show: '' }))),
+      h('div', { class: 'bar' }, box,
+        select('Sound', 'All sounds', [...sounds].filter(([s, n]) => n > 1 || s === p.sound).map(([s]) => s).sort(), p.sound, v => refine({ sound: v, show: '' })),
+        seg('Sort', [['next', 'Next show'], ['most', 'Most shows'], ['name', 'A to Z']], sort, id => refine({ sort: id }))),
+      h('ul', { class: 'rows' }, list.slice(0, cap).map(r => h('li', { class: r.key === openArtist ? 'current' : null },
+        h('button', { type: 'button', class: 'open', 'data-focus': `row-${r.key}`, onclick: e => showArtist(r.key, e.currentTarget) },
+          h('span', null, h('b', null, r.name), r.sounds.slice(0, 4).join(', ')),
+          h('span', null, r.next ? `${shortDay(r.next.start)}, ${r.next.venueName}` : r.last ? `Last seen ${shortDay(new Date(`${r.last}T12:00`))}` : 'No show listed', r.count > 1 && ` (${r.count} shows)`)),
+        followButton(r.key, true)))),
+      list.length > cap && h('p', { style: 'margin-top:18px' }, h('button', { type: 'button', class: 'btn', onclick: () => refine({ show: String(cap + 200) }) }, `Show more (${list.length - cap} left)`)),
+      !list.length && h('div', { class: 'empty' }, h('h2', null, scope === 'following' && !q ? 'You follow nobody yet' : 'No artist matches'),
+        h('p', null, scope === 'following' && !q ? 'Open an artist and press Follow. You get a reminder before each of their shows.' : 'Check the spelling, or look through everyone seen so far.'),
+        h('button', { type: 'button', class: 'btn primary', onclick: () => refine({ scope: scope === 'following' ? 'soon' : 'archive', q: '', sound: '' }) }, scope === 'following' ? 'See who plays soon' : 'Search everyone seen')),
+    ];
   }
 
-  // Extract names from "Name & Name" pattern
-  function extractAmpersandPair(line) {
-    const m = line.match(/^(.+?)\s+[&∧]\s+(.+)$/);
-    if (!m) return null;
-    let n1 = m[1].trim();
-    let n2 = m[2].trim();
-    // Strip trailing parentheticals from both names
-    const stripParens = (s) => { const p = s.match(/^(.+?)\s*\(/); return p ? p[1].trim() : s; };
-    n1 = stripParens(n1);
-    n2 = stripParens(n2);
-    return [n1, n2].filter(n => looksLikePersonName(n));
-  }
-
-  function splitNames(line) {
-    const results = [];
-    // Split on & , / and trim
-    const parts = line.split(/[&,;/]\s*/);
-    for (const part of parts) {
-      let trimmed = part.trim().replace(/^[+\-•·*–—]\s*/, '');
-      // Strip trailing parentheticals (e.g. country codes)
-      const p = trimmed.match(/^(.+?)\s*\(/);
-      if (p) trimmed = p[1].trim();
-      if (trimmed.length > 1) results.push(trimmed);
-    }
-    return results;
-  }
-
-  function extractArtists(infoText) {
-    // Structure-first engine (shared/extractor.js)
-    return extractEventArtists(infoText).artists.map(x => x.name);
-  }
-
-  // Variant name groups — first entry is canonical
-  const VARIANT_GROUPS = [
-    ['fabiana striffler', 'fabiana strifler'],
-    ['aki takase', 'akio takase'],
-    ['ipek odabasi', 'ipek odabaşı'],
-    ['silvio annese', 'silvio annesse'],
-    ['rodolfo paccabelo', 'rodolfo pacapelo'],
-    ['tomas becket', 'tomás becket'],
-  ];
-  const VARIANT_MAP = new Map();
-  for (const group of VARIANT_GROUPS) {
-    const canonical = normalizeArtistName(group[0]);
-    for (const variant of group) {
-      VARIANT_MAP.set(normalizeArtistName(variant), canonical);
-    }
-  }
-
-  function resolveVariant(name) {
-    const key = normalizeArtistName(name);
-    return VARIANT_MAP.get(key) || key;
-  }
-
-  // Merge collaborator variants and sort by frequency.
-  // Accepts either { name: count } dict or [{ name, count }] array or string[].
-  function mergeCollabVariants(collabs) {
-    const entries = Array.isArray(collabs) ? collabs : Object.entries(collabs).map(function(e) { return { name: e[0], count: e[1] }; });
-    const merged = new Map();
-    for (const entry of entries) {
-      const rawName = typeof entry === 'string' ? entry : entry.name;
-      const count = typeof entry === 'string' ? 1 : (entry.count || 1);
-      const key = resolveVariant(rawName);
-      if (merged.has(key)) {
-        merged.get(key).count += count;
-      } else {
-        merged.set(key, { name: rawName, count: count });
-      }
-    }
-    return [...merged.values()].sort(function(a, b) { return b.count - a.count; });
-  }
-
-  function buildArtistMap(events) {
-    const map = {};
-
-    events.forEach(ev => {
-      const names = extractArtists(ev.infoText);
-      const blocks = extractPerformanceBlocks(ev.infoText);
-
-      // Collect all unique artist names from both extraction methods
-      const allNames = new Set(names);
-      for (const block of blocks) {
-        for (const n of block) {
-          if (looksLikePersonName(n) && !looksLikeNonArtist(n)) {
-            allNames.add(n);
-          }
-        }
-      }
-
-      const collapsedNames = collapseSurnameOnly([...allNames]);
-      for (const name of collapsedNames) {
-        const key = normalizeArtistName(name);
-        if (!map[key]) map[key] = { count: 0, events: [], artistLinks: {}, instruments: {}, collaborators: {}, genres: {} };
-        map[key].count++;
-        map[key].events.push(ev);
-
-        // Merge artist links from this event (match by normalized name)
-        if (ev.artistLinks) {
-          for (const [linkName, links] of Object.entries(ev.artistLinks)) {
-            if (normalizeArtistName(linkName) === key) {
-              for (const [platform, url] of Object.entries(links)) {
-                if (url && !map[key].artistLinks[platform]) {
-                  map[key].artistLinks[platform] = url;
-                }
-              }
-            }
-          }
-        }
-
-        // Extract instruments for this artist from this event, expanding abbreviations
-        const instruments = catExtractInstruments(name, ev.infoText);
-        for (const inst of instruments) {
-          const expanded = expandSingleInstrument(inst).toLowerCase();
-          map[key].instruments[expanded] = (map[key].instruments[expanded] || 0) + 1;
-        }
-
-        // Extract genres from this event, scoped to this artist's lines
-        const genres = extractGenres(ev.infoText, name);
-        for (const g of genres) {
-          const norm = g.toLowerCase();
-          map[key].genres[norm] = (map[key].genres[norm] || 0) + 1;
-        }
-
-        // Extract collaborators: other artists in the same performance block
-        // Deduplicate per event — each collaborator counts at most once per event
-        const seenCollabs = new Set();
-        const lowerKey = key.toLowerCase();
-        for (const block of blocks) {
-          if (block.some(n => resolveVariant(n).toLowerCase() === lowerKey)) {
-            for (const n of block) {
-              const collabKey = resolveVariant(n).toLowerCase();
-              if (collabKey !== lowerKey && !seenCollabs.has(collabKey)) {
-                seenCollabs.add(collabKey);
-                map[key].collaborators[collabKey] = (map[key].collaborators[collabKey] || 0) + 1;
-              }
-            }
-          }
-        }
-      }
-    });
-
-    return map;
-  }
-
-
-
-  const KW_SET = new Set([
-    ...INSTRUMENT_SET,
-    ...EXTRA_KW_SET,
-  ]);
-
-  // Map abbreviation keywords to display names (single letters and short abbrevs)
-  const KW_DISPLAY_MAP = new Map([
-    ['g', 'guitar'], ['b', 'bass'], ['p', 'piano'], ['v', 'violin'], ['s', 'saxophone'],
-    ['dr', 'drums'], ['tb', 'trombone'], ['tp', 'trumpet'], ['trp', 'trumpet'], ['trpt', 'trumpet'],
-    ['pc', 'percussion'], ['perc', 'percussion'], ['vl', 'violin'], ['vc', 'cello'],
-    ['va', 'viola'], ['db', 'double bass'], ['cb', 'contrabass'], ['bg', 'bass guitar'],
-    ['cl', 'clarinet'], ['bcl', 'bass clarinet'], ['fl', 'flute'], ['picc', 'piccolo'],
-    ['ob', 'oboe'], ['bn', 'bassoon'], ['eh', 'english horn'],
-    ['sax', 'saxophone'], ['alt', 'alto sax'], ['tsax', 'tenor sax'], ['ssax', 'soprano sax'], ['bsax', 'baritone sax'],
-    ['tpt', 'trumpet'], ['hn', 'horn'], ['euph', 'euphonium'], ['tba', 'tuba'],
-    ['keys', 'keyboard'], ['keyb', 'keyboard'], ['synth', 'synthesizer'], ['syn', 'synthesizer'],
-    ['mod', 'modular synth'], ['samp', 'sampler'], ['loop', 'looper'],
-    ['fx', 'effects'], ['pedal', 'effects'], ['laptop', 'laptop'], ['comp', 'computer'],
-    ['electr', 'electronics'], ['elektr', 'electronics'], ['live e', 'live electronics'], ['live el', 'live electronics'],
-    ['turnt', 'turntables'], ['tt', 'turntables'], ['djing', 'djing'], ['dj', 'djing'],
-    // With dots
-    ['git', 'guitar'], ['gtr', 'guitar'], ['e-g', 'electric guitar'], ['e-gtr', 'electric guitar'], ['egtr', 'electric guitar'],
-    ['e-b', 'electric bass'], ['e-bass', 'electric bass'], ['ebs', 'electric bass'],
-    ['e-p', 'electric piano'], ['e-pno', 'electric piano'], ['pno', 'piano'], ['kl', 'klavier'], ['klav', 'klavier'],
-    ['vn', 'violin'], ['vln', 'violin'], ['vlc', 'cello'], ['va', 'viola'],
-    ['sax', 'saxophone'], ['trp', 'trumpet'], ['tb', 'trombone'], ['pc', 'percussion'], ['perc', 'percussion'],
-    ['vln', 'violin'], ['vlc', 'cello'], ['db', 'double bass'], ['cb', 'contrabass'], ['bg', 'bass guitar'],
-    ['e-p', 'electric piano'], ['e-g', 'electric guitar'], ['e-b', 'electric bass'],
-  ]);
-
-  function getDisplayKeyword(kw) {
-    const lower = kw.toLowerCase();
-    return KW_DISPLAY_MAP.get(lower) || kw;
-  }
-
-  function escapeRegex(s) {
-    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  }
-
-  // One shared definition of "this artist's keywords in this event":
-  // credited instruments + genres via extractGenres (artist-scoped, with the
-  // small-event fallback). Pills are built from this AND pill-click filtering
-  // matches against this — same source, so a pill can never return no artists.
-  function artistKeywords(artistName, infoText) {
-    const found = new Set();
-    catExtractInstruments(artistName, infoText)
-      .forEach(inst => found.add(foldDiacritics(expandSingleInstrument(inst))));
-    extractGenres(infoText, artistName)
-      .forEach(g => found.add(foldDiacritics(g)));
-    return found;
-  }
-
-  function extractKeywords(infoText) {
-    // Union of every performer's keywords — strictly artist-derived, so the
-    // pill list mirrors what filtering can actually find.
-    const r = extractEventArtists(infoText);
-    const found = new Set();
-    for (const art of r.artists) {
-      artistKeywords(art.name, infoText).forEach(k => found.add(k));
-    }
-    return [...found].sort();
-  }
-
-
-  // Check if an artist is directly associated with a keyword on the same structural line
-  // e.g. "Simon Rose - baritone saxophone" → sax matches Simon Rose
-  //      "Lorena Izquierdo - voice, actions" → sax does NOT match Lorena
-  function artistMatchesKeyword(artistName, infoText, keyword) {
-    // Same source as the pills (artistKeywords) — consistency by construction.
-    const kw = foldDiacritics(keyword);
-    for (const k of artistKeywords(artistName, infoText)) {
-      if (k === kw || k.includes(kw) || kw.includes(k)) return true;
-    }
-    return false;
-  }
-
-  function renderOverview(events, artistMap) {
-    const artistNames = Object.keys(artistMap);
-    const venues = new Set(events.map(e => e.venueName));
-    const days = new Set(events.map(e => e.dayOfWeek));
-
-    // Compute top keywords — only include those matching at least one artist
-    const kwCounts = {};
-    events.forEach(ev => {
-      extractKeywords(ev.infoText).forEach(kw => {
-        kwCounts[kw] = (kwCounts[kw] || 0) + 1;
-      });
-    });
-    const topKws = Object.entries(kwCounts)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 20);
-
-    // Persist active keyword across tab switches
-    if (keywordFilter && !topKws.some(([kw]) => kw === keywordFilter)) {
-      topKws.unshift([keywordFilter, kwCounts[keywordFilter] || 0]);
-    }
-
-    // Narrative overview
-    const filterLabel = currentFilter === 'today' ? 'Today' :
-                        currentFilter === 'tomorrow' ? 'Tomorrow' :
-                        currentFilter === 'next7' ? 'The next 7 days' :
-                        currentFilter === 'month' ? 'This month' : 'All time';
-
-    const venueCounts = {};
-    events.forEach(ev => { if (ev.venueName) venueCounts[ev.venueName] = (venueCounts[ev.venueName] || 0) + 1; });
-    const topVenues = Object.entries(venueCounts).sort((a,b) => b[1]-a[1]).slice(0,3)
-      .map(([v, c]) => `<span class="venue-name">${escapeHtml(v)}</span>${c > 1 ? ' ('+c+')' : ''}`);
-
-    const topArtists = Object.entries(artistMap).sort((a,b) => b[1].count - a[1].count).slice(0,5)
-      .map(([name, d]) => `<span class="artist-link" data-artist="${escapeHtml(name)}">${escapeHtml(name)}</span>${d.count > 1 ? ' ('+d.count+')' : ''}`);
-
-    // Followed artists' upcoming concerts — grouped by artist
-    let followedHtml = '';
-    if (watchedArtists.length > 0) {
-      const isDay = currentFilter === 'today' || currentFilter === 'tomorrow';
-      const now = new Date();
-      const grouped = {};
-      watchedArtists.forEach(artist => {
-        const data = artistMap[artist];
-        if (!data) return;
-        data.events.forEach(ev => {
-          const evDate = parseEventDateTime(ev.dateStr, ev.time);
-          if (!evDate || evDate <= now) return;
-          const label = isDay ? ev.time : ev.dateStr.replace(/\.\d{4}$/, '');
-          if (!grouped[artist]) grouped[artist] = [];
-          grouped[artist].push(`<span class="nowrap">${label}/${escapeHtml(ev.venueName)}</span>`);
-        });
-      });
-      const entries = Object.entries(grouped);
-      if (entries.length > 0) {
-        followedHtml = `<div class="followed-concerts">`;
-        entries.forEach(([artist, concerts]) => {
-          followedHtml += `<div class="followed-concert-row">
-            <span class="followed-artist-name">${escapeHtml(artist)}:</span>
-            ${concerts.join(', ')}
-          </div>`;
-        });
-        followedHtml += `</div>`;
-      }
-    }
-
-    overviewText.innerHTML = `
-      <span class="stat">${filterLabel}</span>:
-      <span class="stat">${events.length}</span> concerts across <span class="stat">${venues.size}</span> venues,
-      featuring <span class="stat">${artistNames.length}</span> artists${days.size > 1 ? ` over <span class="stat">${days.size}</span> days` : ''}.
-      <br>Top venues: ${topVenues.join(', ')}.
-      ${topArtists.length > 0 ? `<br>Top artists: ${topArtists.join(', ')}.` : ''}
-      ${followedHtml}
-      ${keywordFilter ? `<br>Filtered by keyword: <strong style="color:#ffd54f">${escapeHtml(keywordFilter)}</strong> <a href="#" id="clear-kw" class="kw-clear">✕</a>` : ''}
-    `;
-
-    // Keywords section
-    kwContainer.innerHTML = `<div class="kw-pills">${topKws.map(([kw, cnt]) =>
-      `<span class="kw-pill${kw === keywordFilter ? ' kw-active' : ''}" data-kw="${escapeHtml(kw)}" aria-label="Filter by ${escapeHtml(getDisplayKeyword(kw))} — ${cnt} events" tabindex="0">${escapeHtml(getDisplayKeyword(kw))} <span class="kw-count">${cnt}</span></span>`
-    ).join('')}</div>`;
-
-    overviewText.querySelectorAll('.artist-link').forEach(el => {
-      el.addEventListener('click', () => {
-        const name = el.dataset.artist;
-        const cards = document.querySelectorAll('.artist-card');
-        for (const card of cards) {
-          if (card.dataset.artist === name) {
-            toggleArtistExpand(name, card);
-            break;
-          }
-        }
-      });
-    });
-
-    document.querySelectorAll('.kw-pill').forEach(el => {
-      el.addEventListener('click', () => {
-        keywordFilter = el.dataset.kw === keywordFilter ? null : el.dataset.kw;
-        renderOverview(events, artistMap);
-        renderArtistTable();
-        renderFollowing();
-      });
-    });
-
-    const clearKw = document.getElementById('clear-kw');
-    if (clearKw) clearKw.addEventListener('click', (e) => {
-      e.preventDefault();
-      keywordFilter = null;
-      renderOverview(events, artistMap);
-      renderArtistTable();
-      renderFollowing();
-    });
-  }
-
-  function renderArtistTable() {
-    expandedArtist = null;
-    const heading = document.getElementById('artist-heading');
-    const filter = artistFilter.value.toLowerCase();
-    let entries = Object.entries(artistMap)
-      .filter(([name]) => name.toLowerCase().includes(filter))
-      .sort((a, b) => b[1].count - a[1].count);
-
-    if (keywordFilter) {
-      entries = entries.filter(([name, data]) =>
-        data.events.some(ev => artistMatchesKeyword(name, ev.infoText, keywordFilter))
-      );
-      heading.innerHTML = `Artists · ${escapeHtml(keywordFilter)} <span class="filter-count">${entries.length}</span>`;
-    } else {
-      heading.textContent = 'Artists';
-    }
-
-    // Show reset button when keyword filter returns 0 artists
-    if (keywordFilter && entries.length === 0) {
-      const timeLabel = currentFilter === 'today' ? 'today' :
-                        currentFilter === 'tomorrow' ? 'tomorrow' :
-                        currentFilter === 'next7' ? 'the next 7 days' :
-                        currentFilter === 'month' ? 'this month' : 'all time';
-      artistList.innerHTML = `<div class="empty-state">
-        <p>No artists found for <strong style="color:#ffd54f">${escapeHtml(keywordFilter)}</strong>.</p>
-        <p class="empty-hint">Try <a href="#" class="empty-link" data-filter="all">all time</a> or <a href="#" class="empty-link" data-filter="next7">next 7 days</a>.</p>
-        <a href="#" class="reset-btn" id="reset-filter">✕ Reset filter</a>
-      </div>`;
-      document.getElementById('reset-filter').addEventListener('click', (e) => {
-        e.preventDefault();
-        keywordFilter = null;
-        renderOverview(events, artistMap);
-        renderArtistTable();
-      });
-      artistList.querySelectorAll('.empty-link').forEach(el => {
-        el.addEventListener('click', (e) => {
-          e.preventDefault();
-          const target = el.dataset.filter;
-          document.querySelectorAll('.filter-bar button').forEach(b => {
-            b.classList.toggle('active', b.dataset.filter === target);
-          });
-          currentFilter = target;
-          loadAndAnalyze(currentFilter);
-        });
-      });
-      return;
-    }
-
-function renderCard(name, data, i, watched) {
-      const preview = data.events[0];
-      const venueInfo = preview ? `${preview.dateStr} ${preview.time} · ${preview.venueName}` : '';
-      const isSingleDay = currentFilter === 'today' || currentFilter === 'tomorrow';
-      const artistLinks = data.artistLinks || {};
-      const discovery = createMusicSearchLinks(name, artistLinks);
-      const searchLinksHtml = discovery.outerHTML;
-      const instruments = Object.entries(data.instruments || {}).sort((a, b) => b[1] - a[1]).map(([n]) => expandSingleInstrument(n));
-      const genres = Object.entries(data.genres || {}).sort((a, b) => b[1] - a[1]).map(([n]) => n);
-      const metaParts = [];
-      metaParts.push(instruments.length > 0 ? escapeHtml(instruments.join(', ')) : '<span class="meta-empty">—</span>');
-      metaParts.push(genres.length > 0 ? escapeHtml(genres.join(', ')) : '<span class="meta-empty">—</span>');
-      return `<div class="artist-card" data-artist="${escapeHtml(name)}" tabindex="0" role="button" aria-label="Show ${escapeHtml(name)}'s concerts">
-        <span class="rank">${i + 1}</span>
-        <div class="info">
-          <div class="name" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
-          <div class="artist-meta">${metaParts.join(' · ')}</div>
-          ${venueInfo ? `<div class="venue-preview" title="${escapeHtml(venueInfo)}">${escapeHtml(venueInfo)}</div>` : ''}
-        </div>
-        <div class="artist-links">${searchLinksHtml}</div>
-        <div class="right-col">
-          ${!isSingleDay ? `<span class="count ${data.count >= 5 ? 'freq-5' : data.count >= 4 ? 'freq-4' : data.count >= 3 ? 'freq-3' : data.count >= 2 ? 'freq-2' : ''}">${data.count}x</span>` : ''}
-          <span class="follow-artist${watched ? ' followed' : ''}" data-artist="${escapeHtml(name)}">${watched ? '✓ Following' : '+ Follow'}</span>
-        </div>
-      </div>`;
-    }
-
-    function attachHandlers() {
-      artistList.querySelectorAll('.artist-card').forEach(card => {
-        card.addEventListener('click', (e) => {
-          if (e.target.closest('.follow-artist, .artist-actions')) return;
-          toggleArtistExpand(card.dataset.artist, card);
-        });
-      });
-      artistList.querySelectorAll('.follow-artist').forEach(el => {
-        el.addEventListener('click', (e) => {
-          e.stopPropagation();
-          toggleWatchArtist(el.dataset.artist, el);
-        });
-      });
-    }
-
-    if (keywordFilter && watchedArtists.length > 0) {
-      // Split into followed and recommendations
-      const followed = [];
-      const recs = [];
-      entries.forEach(([name, data]) => {
-        const norm = normalizeArtistName(name);
-        if (watchedArtists.includes(norm)) {
-          followed.push([name, data]);
-        } else {
-          recs.push([name, data]);
-        }
-      });
-      let html = '';
-      let fi = 0;
-
-      if (followed.length > 0) {
-        html += `<div class="artist-group-header">Following who play <span class="kw-label">${escapeHtml(keywordFilter)}</span></div>`;
-        html += followed.map(([name, data]) => renderCard(name, data, fi++, true)).join('');
-      }
-
-      if (recs.length > 0) {
-        html += `<div class="artist-group-header">Recommendations for <span class="kw-label">${escapeHtml(keywordFilter)}</span></div>`;
-        html += recs.map(([name, data]) => renderCard(name, data, fi++, false)).join('');
-      }
-
-      artistList.innerHTML = html;
-    } else {
-      artistList.innerHTML = entries.map(([name, data], i) => {
-        const watched = watchedArtists.includes(normalizeArtistName(name));
-        return renderCard(name, data, i, watched);
-      }).join('');
-    }
-
-    attachHandlers();
-  }
-
-  async function toggleArtistExpand(name, cardEl) {
-    // Collapse any existing expansion
-    const existing = document.querySelector('.card-detail-expanded');
-    if (existing) existing.remove();
-    document.querySelector('.artist-card.expanded')?.classList.remove('expanded');
-
-    // If same card clicked again, just collapse
-    if (expandedArtist === name) {
-      expandedArtist = null;
-      return;
-    }
-
-    expandedArtist = name;
-    cardEl.classList.add('expanded');
-
-    const lookups = [artistMap, fullArtistMap];
-    let data = null;
-    for (const m of lookups) {
-      if (m[name]) { data = m[name]; break; }
-    }
-    if (!data) { expandedArtist = null; return; }
-
-    const watched = watchedArtists.includes(normalizeArtistName(name));
-    const now = new Date();
-    const filteredEvents = data.events.filter(ev => {
-      const d = parseEventDateTime(ev.dateStr, ev.time);
-      return d && d > now;
-    });
-    if (filteredEvents.length === 0) {
-      expandedArtist = null;
-      cardEl.classList.remove('expanded');
-      return;
-    }
-    const venues = new Set(filteredEvents.map(e => e.venueName));
-
-    // Build instruments list sorted by frequency
-    const instruments = Object.entries(data.instruments)
-      .sort((a, b) => b[1] - a[1])
-      .map(([name, count]) => expandSingleInstrument(name));
-
-    // Build genres list sorted by frequency
-    const genres = Object.entries(data.genres)
-      .sort((a, b) => b[1] - a[1])
-      .map(([name, count]) => name);
-
-    // Collaborators come from the ARCHIVE (all stored events), filtered to pairs
-    // that have shared 3+ events — not the current feed. This list grows as the
-    // catalogue accumulates. Empty until a pairing crosses the threshold.
-    const collaborators = archiveCollaborators(name)
-      .filter(function(c) { return c.name.toLowerCase() !== name.toLowerCase(); })
-      .slice(0, 12);
-
-    // Build artist links for detail
-    const detailLinks = [];
-    if (data.artistLinks?.bandcamp) detailLinks.push({ label: 'Bandcamp', url: data.artistLinks.bandcamp });
-    if (data.artistLinks?.soundcloud) detailLinks.push({ label: 'SoundCloud', url: data.artistLinks.soundcloud });
-    if (data.artistLinks?.youtube) detailLinks.push({ label: 'YouTube', url: data.artistLinks.youtube });
-    if (data.artistLinks?.spotify) detailLinks.push({ label: 'Spotify', url: data.artistLinks.spotify });
-    if (data.artistLinks?.website) detailLinks.push({ label: 'Website', url: data.artistLinks.website });
-
-    const detail = document.createElement('div');
-    detail.className = 'card-detail-expanded';
-    detail.innerHTML = `
-      <div class="cd-header">
-        <span class="cd-subtitle">${filteredEvents.length} concert${filteredEvents.length !== 1 ? 's' : ''} · ${venues.size} venue${venues.size !== 1 ? 's' : ''} · </span>
-        <span class="follow-artist${watched ? ' followed' : ''}" data-artist="${escapeHtml(name)}">${watched ? '✓ Following' : '+ Follow artist'}</span>
-      </div>
-      ${instruments.length > 0 ? `<div class="detail-section"><strong>Instruments:</strong> ${instruments.map(i => escapeHtml(i)).join(', ')}</div>` : ''}
-      ${genres.length > 0 ? `<div class="detail-section"><strong>Genres:</strong> ${genres.map(g => escapeHtml(g)).join(', ')}</div>` : ''}
-      ${collaborators.length > 0 ? `<div class="detail-section"><strong>Frequent collaborators:</strong> ${collaborators.map(c => `${escapeHtml(c.name)} <span class="detail-count">(${c.count})</span>`).join(', ')}</div>` : ''}
-      <div class="detail-section"><strong>Upcoming events:</strong>
-        ${filteredEvents.map(ev => `
-          <div class="detail-event">
-            <div class="de-header">
-              <span class="de-time">${escapeHtml(ev.time)}</span>
-              <span class="de-date">${escapeHtml(ev.dateStr)} · ${escapeHtml(ev.dayOfWeek)}</span>
-            </div>
-            <div class="de-venue">${ev.venueHref
-              ? `<a href="${escapeHtml(normalizeUrl(ev.venueHref))}" target="_blank" rel="noopener">${escapeHtml(ev.venueName)}</a>`
-              : escapeHtml(ev.venueName)}
-            </div>
-            <div class="de-address">
-              ${escapeHtml(ev.address)}
-              ${ev.address ? ` · <a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(ev.address)}" target="_blank" rel="noopener">Map</a>` : ''}
-            </div>
-            <div class="de-actions">
-              <a href="${escapeHtml(ev.venueHref ? normalizeUrl(ev.venueHref) : '#')}" target="_blank" rel="noopener" ${!ev.venueHref ? 'style="display:none"' : ''}>Venue Info</a>
-              ${ev.address ? `<a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(ev.address)}" target="_blank" rel="noopener">Map</a>` : ''}
-              <a href="#" class="calendar-link" data-date="${escapeHtml(ev.dateStr)}" data-time="${escapeHtml(ev.time)}" data-venue="${escapeHtml(ev.venueName)}" data-address="${escapeHtml(ev.address)}" data-info="${escapeHtml(ev.infoText)}">📅 Calendar</a>
-            </div>
-          </div>
-        `).join('')}
-      </div>
-      ${detailLinks.length > 0 ? `<div class="detail-section"><strong>Links:</strong><div class="detail-links">${detailLinks.map(l => `<a href="${escapeHtml(l.url)}" target="_blank" rel="noopener" class="detail-link">${escapeHtml(l.label)}</a>`).join('')}</div></div>` : ''}
-    `;
-
-    cardEl.insertAdjacentElement('afterend', detail);
-
-    // Attach ICS handlers
-    detail.querySelectorAll('.calendar-link').forEach(el => {
-      el.addEventListener('click', e => {
-        e.preventDefault();
-        downloadICS({
-          dateStr: el.dataset.date,
-          time: el.dataset.time,
-          venueName: el.dataset.venue,
-          address: el.dataset.address,
-          infoText: el.dataset.info,
-        });
-      });
-    });
-
-    // Attach follow handler
-    detail.querySelector('.follow-artist')?.addEventListener('click', e => {
-      e.stopPropagation();
-      toggleWatchArtist(e.currentTarget.dataset.artist, e.currentTarget);
-    });
-
-    cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }
-
-  function exportAnalysisData() {
-    const exportData = {
-      exportedAt: new Date().toISOString(),
-      filter: currentFilter,
-      eventCount: events.length,
-      artistCount: Object.keys(artistMap).length,
-      events: events.map(ev => ({
-        date: ev.dateStr,
-        day: ev.dayOfWeek,
-        time: ev.time,
-        venue: ev.venueName,
-        address: ev.address,
-        infoText: ev.infoText,
-        // All lines that match structural patterns
-        structuredLines: extractStructuredLines(ev.infoText),
-        // Artists detected by the main extraction
-        detectedArtists: extractArtists(ev.infoText),
-        // Keywords found in this event
-        keywords: extractKeywords(ev.infoText),
-      })),
-      artistSummary: Object.entries(artistMap)
-        .sort((a, b) => b[1].count - a[1].count)
-        .map(([name, data]) => ({
-          artist: name,
-          count: data.count,
-          events: data.events.map(ev => `${ev.dateStr} ${ev.time} at ${ev.venueName}`),
+  function mapView(p) {
+    const around = p.around === '1' && followed.size > 0, asList = p.list === '1';
+    const venues = new Map();
+    scene.people.forEach(x => x.venues.forEach((n, v) => venues.set(v, (venues.get(v) || 0) + 1)));
+    const connected = [...scene.people.values()].filter(x => scene.partners.get(x.key).size);
+    const stage = h('div', { class: 'stage' });
+    const out = [
+      head('Scene map', 'A line joins two people who shared a set. Thicker lines mean they did so more often. The map grows as your archive fills.',
+        h('button', { type: 'button', class: 'btn', 'aria-pressed': String(asList), 'data-focus': 'map-list', onclick: () => refine({ list: asList ? '' : '1' }) }, 'Show as list')),
+      h('div', { class: 'bar' },
+        seg('Who', [['', 'Everyone'], ['1', 'Around artists you follow']], around ? '1' : '', id => {
+          if (id && !followed.size) { toast('Follow an artist first, then the map can start from them.'); return; }
+          refine({ around: id });
+        }),
+        select('Venue', 'All venues', [...venues].sort((a, b) => b[1] - a[1]).map(([v]) => v), p.venue, v => {
+          if (asList) { refine({ venue: v }); return; }
+          const r = route(); history.replaceState(null, '', link('map', { ...r.p, venue: v })); map?.setVenue(v);
         })),
-    };
-
-    const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `echtzeitmusik-analysis-${currentFilter}-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    ];
+    if (asList) {
+      let list = connected.filter(x => !p.venue || x.venues.has(p.venue));
+      if (around) list = list.filter(x => followed.has(x.key) || [...scene.partners.get(x.key).keys()].some(k => followed.has(k)));
+      list.sort((a, b) => scene.partners.get(b.key).size - scene.partners.get(a.key).size || a.name.localeCompare(b.name));
+      out.push(h('table', null, h('thead', null, h('tr', null, h('th', null, 'Artist'), h('th', { class: 'num' }, 'Partners'), h('th', null, 'Plays most with'))),
+        h('tbody', null, list.slice(0, 150).map(x => h('tr', null,
+          h('td', null, h('button', { type: 'button', onclick: e => showArtist(x.key, e.currentTarget) }, x.name)),
+          h('td', { class: 'num' }, scene.partners.get(x.key).size),
+          h('td', null, [...scene.partners.get(x.key)].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, n]) => nameOf(k) + (n > 1 ? ` (${n})` : '')).join(', ')))))));
+      if (list.length > 150) out.push(h('p', { class: 'muted small', style: 'margin-top:12px' }, `The 150 best connected of ${list.length}.`));
+      return out;
+    }
+    out.push(stage, h('div', { class: 'key' },
+      h('span', null, h('i', { style: 'background:var(--ink)' }), 'Artist, larger with more shows'),
+      h('span', null, h('i', { style: 'background:var(--lime)' }), 'You follow'),
+      h('span', null, h('i', { style: 'background:var(--accent)' }), 'Selected'),
+      h('span', { id: 'map-count' })));
+    requestAnimationFrame(() => {
+      if (!stage.isConnected) return;
+      map = SceneMap.mount(stage, scene, { followed, around, venue: p.venue || '', selected: openArtist, onSelect: key => { map.focus(key); showArtist(key, null); } });
+      const button = (label, text, fn) => h('button', { type: 'button', class: 'btn', 'aria-label': label, title: label, onclick: fn }, text);
+      stage.append(h('div', { class: 'zoom' }, button('Zoom in', '+', () => map.zoom(1.4)), button('Zoom out', '−', () => map.zoom(1 / 1.4)), button('Fit everything', '⤢', () => map.reset())));
+      $('map-count').textContent = map.shown < map.total ? `Showing the ${map.shown} best connected of ${map.total} artists` : `${plural(map.shown, 'artist')}`;
+    });
+    return out;
   }
 
-  // Extract all lines that match structural patterns, with their match details
-  function extractStructuredLines(infoText) {
-    const results = [];
-    const lines = infoText.split(/\n/).map(l => l.trim()).filter(Boolean);
-    for (const line of lines) {
-      let m, type, namePart, afterPart;
+  function calendarView(p) {
+    const mine = p.who ? p.who === 'mine' : followed.size > 0;
+    const isMine = s => s.artists.some(a => followed.has(a.key));
+    const now = new Date();
+    const [y, m] = (p.month || isoDay(now).slice(0, 7)).split('-').map(Number);
+    const first = new Date(y, m - 1, 1);
+    const list = shows.filter(s => !mine || isMine(s));
+    const byDay = new Map();
+    list.forEach(s => { if (!byDay.has(s.day)) byDay.set(s.day, []); byDay.get(s.day).push(s); });
+    const step = n => { const d = new Date(y, m - 1 + n, 1); refine({ month: isoDay(d).slice(0, 7), day: '' }); };
+    const cells = [];
+    const lead = (first.getDay() + 6) % 7, days = new Date(y, m, 0).getDate();
+    for (let i = 0; i < Math.ceil((lead + days) / 7) * 7; i++) {
+      const d = new Date(y, m - 1, 1 - lead + i), iso = isoDay(d), evs = byDay.get(iso) || [];
+      const cls = `cell${d.getMonth() !== m - 1 ? ' off' : ''}${iso === isoDay(now) ? ' today' : ''}`;
+      const inner = [h('span', { class: 'd' }, d.getDate()),
+        evs.slice(0, 3).map(s => {
+          const star = s.artists.find(a => followed.has(a.key));
+          return h('span', { class: `e${star ? ' on' : ''}` }, `${clock(s)} ${star ? star.name : (s.artists.find(a => a.isAct) || s.artists[0])?.name || s.venueName}`);
+        }),
+        evs.length > 3 && h('span', { class: 'e muted' }, `${evs.length - 3} more`),
+        evs.length > 0 && h('span', { class: 'count' }, evs.length)];
+      cells.push(evs.length && d.getMonth() === m - 1
+        ? h('button', { type: 'button', class: cls, 'aria-pressed': String(p.day === iso), 'data-focus': `day-${iso}`, 'aria-label': `${shortDay(d)}, ${plural(evs.length, 'show')}`, onclick: () => refine({ day: p.day === iso ? '' : iso }) }, inner)
+        : h('div', { class: cls }, inner));
+    }
+    const inMonth = list.filter(s => s.day.startsWith(isoDay(first).slice(0, 7)));
+    const picked = p.day ? byDay.get(p.day) || [] : [];
+    const mineAhead = shows.filter(s => isMine(s) && s.start > now);
+    return [
+      head(first.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }),
+        mine ? `${plural(inMonth.length, 'show')} with artists you follow.` : `${plural(inMonth.length, 'show')} this month. Highlighted: artists you follow.`,
+        h('div', { class: 'bar', style: 'margin:0' },
+          seg('Whose shows', [['mine', 'Artists you follow'], ['all', 'All shows']], mine ? 'mine' : 'all', id => refine({ who: id, day: '' })),
+          h('div', { class: 'seg' },
+            h('button', { type: 'button', 'aria-label': 'Previous month', 'data-focus': 'cal-prev', onclick: () => step(-1) }, '←'),
+            h('button', { type: 'button', onclick: () => refine({ month: '', day: '' }) }, 'Today'),
+            h('button', { type: 'button', 'aria-label': 'Next month', 'data-focus': 'cal-next', onclick: () => step(1) }, '→')))),
+      h('div', { class: 'month' }, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => h('div', { class: 'dow' }, d)), cells),
+      picked.length > 0 && h('section', { class: 'day' }, h('h2', null, dayLabel(picked[0].start)), picked.map(s => showCard(s))),
+      feedCard(mineAhead),
+    ];
+  }
+  function feedCard(mine) {
+    if (!followed.size) {
+      return h('div', { class: 'take' }, h('div', null, h('h2', null, 'Take it with you'), h('p', { class: 'muted' }, 'Follow artists, and their shows can go into the calendar on your phone or computer.')),
+        h('a', { class: 'btn', href: link('artists') }, 'Find artists'));
+    }
+    const feed = FEED_URL && `${FEED_URL}?a=${watched.map(encodeURIComponent).join('%7C')}`;
+    return h('div', { class: 'take' },
+      h('div', null, h('h2', null, 'Take it with you'),
+        h('p', { class: 'muted' }, feed ? 'Subscribe once, and new shows by the artists you follow appear in your calendar on their own. Subscribe again after you follow somebody new.'
+          : mine.length ? `Download the ${plural(mine.length, 'show')} ahead by artists you follow as one calendar file.` : 'No shows by the artists you follow are listed at the moment.')),
+      h('div', { class: 'acts', style: 'margin:0' },
+        feed && [h('a', { class: 'btn primary', href: feed.replace(/^https?:/, 'webcal:') }, 'Subscribe'),
+          h('button', { type: 'button', class: 'btn', onclick: () => navigator.clipboard.writeText(feed).then(() => toast('Address copied. Paste it into your calendar app.')) }, 'Copy address')],
+        mine.length > 0 && h('button', { type: 'button', class: `btn${feed ? '' : ' primary'}`, onclick: () => downloadICS(mine, 'echtzeitmusik-following.ics') }, `Download ${plural(mine.length, 'show')}`)));
+  }
 
-      m = line.match(/^(.+?)\s+[-–—]\s+(.+)$/);
-      if (m) { type = 'dash'; namePart = m[1].trim(); afterPart = m[2].trim(); }
+  const VIEWS = { foryou: forYou, shows: showsView, artists: artistsView, map: mapView, calendar: calendarView };
 
-      if (!type) { m = line.match(/^(.+?)\s*\(([^)]+)\)\s*$/); if (m) { type = 'parens'; namePart = m[1].trim(); afterPart = m[2].trim(); } }
-      if (!type) { m = line.match(/^(.+?)\s+>\s+(.+)$/); if (m) { type = 'gt'; namePart = m[1].trim(); afterPart = m[2].trim(); } }
-      if (!type) { m = line.match(/^([A-Z][a-z\u00C0-\u024F]+(?:\s+[A-Za-z\u00C0-\u024F'.]+){0,3})\s*:\s+(.+)$/); if (m) { type = 'colon'; namePart = m[1].trim(); afterPart = m[2].trim(); } }
-      if (!type) { m = line.match(/^(.+?)\s*\|\s+(.+)$/); if (m) { type = 'pipe'; namePart = m[1].trim(); afterPart = m[2].trim(); } }
-      if (!type) { m = line.match(/^([A-Z\u00C0-\u024F][a-z\u00C0-\u024F]+(?:\s+[A-Za-z\u00C0-\u024F'.]+){0,3})\s*,\s+(.+)$/); if (m && line.length < 90) { type = 'comma'; namePart = m[1].trim(); afterPart = m[2].trim(); } }
+  // ── Artist panel ─────────────────────────────────────────────────────────
+  function showArtist(key, opener) {
+    openArtist = key;
+    panelOpener = opener?.dataset?.focus || null;
+    drawPanel();
+    markCurrent();
+    map?.focus(key);
+    panel.scrollTop = 0;
+    panel.querySelector('h2').focus({ preventScroll: true });
+  }
+  function closePanel() {
+    openArtist = '';
+    drawPanel();
+    markCurrent();
+    map?.focus('');
+    if (panelOpener) document.querySelector(`[data-focus="${CSS.escape(panelOpener)}"]`)?.focus();
+  }
+  function markCurrent() {
+    view.querySelectorAll('.rows li').forEach(li => li.classList.toggle('current', li.querySelector('.open').dataset.focus === `row-${openArtist}`));
+  }
+  function drawPanel() {
+    panel.hidden = !openArtist;
+    document.querySelector('.frame').classList.toggle('has-panel', !!openArtist);
+    if (!openArtist) { panel.replaceChildren(); return; }
+    const key = openArtist, name = nameOf(key);
+    const hadFocus = panel.contains(document.activeElement), mark = document.activeElement?.dataset.focus;
+    const rec = archive.find(r => artistKey(r.name) === key);
+    const info = scene.people.get(key);
+    const ahead = showsOf(key).filter(s => s.start > Date.now() - 2 * 36e5);
+    const today = isoDay(new Date());
+    const past = (rec?.events || []).filter(e => e.date && e.date < today).sort((a, b) => (a.date < b.date ? 1 : -1));
+    const partners = [...(scene.partners.get(key) || [])].sort((a, b) => b[1] - a[1] || nameOf(a[0]).localeCompare(nameOf(b[0])));
+    const sounds = info?.instruments || (rec?.instruments || []).map(i => i.name);
+    const known = musicOf(key).links.length || music[key] || busy.has(key);
+    panel.replaceChildren(
+      h('header', null, h('div', null, h('h2', { tabindex: '-1' }, name), sounds.length > 0 && h('p', { class: 'muted' }, sounds.join(', '))),
+        h('button', { type: 'button', class: 'close', 'aria-label': 'Close', onclick: closePanel }, '×')),
+      h('div', { class: 'row' }, followButton(key),
+        partners.length > 0 && h('button', { type: 'button', class: 'btn', onclick: () => { if (route().name !== 'map' || route().p.list) go('map'); else map?.focus(key); } }, 'Show on map')),
+      h('section', null, h('h3', null, 'Listen'), h('div', { class: 'acts', style: 'margin-top:0' }, musicLine(key)),
+        !known && h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', onclick: () => lookUp([key]) }, 'Find their pages'), h('span', { class: 'muted small' }, 'Sends the name to MusicBrainz.'))),
+      h('section', null, h('h3', null, 'Next shows'),
+        ahead.length ? h('ul', { class: 'list' }, ahead.map(s => h('li', null, `${shortDay(s.start)}, ${clock(s)}`, h('br'),
+          h('button', { type: 'button', class: 'link', onclick: () => { expanded.add(s.id); go('shows', { range: 'all', venue: s.venueName }); } }, s.venueName))))
+          : h('p', { class: 'muted' }, 'None listed.')),
+      partners.length > 0 && h('section', null, h('h3', null, 'Plays with'),
+        h('div', { class: 'chips', style: 'margin:0' }, partners.slice(0, 16).map(([k, n]) =>
+          h('button', { type: 'button', class: 'chip', 'aria-pressed': followed.has(k) ? 'true' : null, onclick: () => showArtist(k, null) }, nameOf(k) + (n > 1 ? ` (${n})` : '')))),
+        partners.length > 16 && h('p', { class: 'muted small', style: 'margin-top:8px' }, `and ${partners.length - 16} more`)),
+      ...(past.length ? [h('section', null, h('h3', null, 'Earlier shows'),
+        h('ul', { class: 'list muted small' }, past.slice(0, 10).map(e => h('li', null, `${shortDay(new Date(`${e.date}T12:00`))}, ${e.venue}`))),
+        past.length > 10 && h('p', { class: 'muted small' }, `and ${past.length - 10} earlier`))] : []));
+    panel.querySelectorAll(':scope > :empty').forEach(el => el.remove());
+    if (hadFocus) ((mark && panel.querySelector(`[data-focus="${CSS.escape(mark)}"]`)) || panel.querySelector('h2')).focus({ preventScroll: true });
+  }
 
-      if (type) {
-        results.push({
-          raw: line,
-          type,
-          namePart,
-          afterPart,
-          nameLooksValid: looksLikePersonName(namePart),
-          afterContainsInstrument: containsInstrumentCheck(afterPart),
+  // ── Drawing ──────────────────────────────────────────────────────────────
+  function render() {
+    const { name, p } = route();
+    const mark = view.contains(document.activeElement) && document.activeElement.dataset.focus, caret = document.activeElement?.selectionStart;
+    document.querySelectorAll('.tabs a').forEach(a => (a.dataset.view === name ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
+    map?.destroy(); map = null;
+    if (!loaded && name !== 'artists') { view.replaceChildren(h('p', { class: 'loading' }, 'Loading the calendar…')); return; }
+    view.replaceChildren(...VIEWS[name](p).flat(Infinity).filter(Boolean));
+    // Redrawing must not throw keyboard users back to the top.
+    if (mark) {
+      const el = view.querySelector(`[data-focus="${CSS.escape(mark)}"]`);
+      el?.focus({ preventScroll: true });
+      if (el?.type === 'search' && caret != null) el.setSelectionRange(caret, caret);
+    }
+  }
+  // Something changed (a follow, a lookup): same place, new content. The map keeps
+  // its position unless the followed set changed.
+  let drawnFollows = '';
+  function refresh() {
+    const follows = [...followed].sort().join('|');
+    if (route().name !== 'map' || route().p.list || follows !== drawnFollows) render();
+    drawnFollows = follows;
+    drawPanel();
+  }
+  window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && openArtist && document.activeElement !== $('search')) closePanel();
+    if (e.key === '/' && !/^(?:INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)) { e.preventDefault(); $('search').focus(); }
+  });
+
+  // ── Search ───────────────────────────────────────────────────────────────
+  const box = $('search'), results = $('search-results');
+  let hits = [], cursor = 0;
+  function drawHits() {
+    results.hidden = !box.value.trim();
+    box.setAttribute('aria-expanded', String(!results.hidden));
+    results.replaceChildren(...(hits.length ? hits.map((x, i) => h('li', { role: 'option', id: `hit-${i}`, 'aria-selected': String(i === cursor), onmousedown: e => { e.preventDefault(); choose(i); } },
+      h('span', null, x.label), h('span', { class: 'muted small' }, x.kind))) : [h('li', { class: 'muted' }, 'Nothing found')]));
+    if (hits.length && !results.hidden) box.setAttribute('aria-activedescendant', `hit-${cursor}`); else box.removeAttribute('aria-activedescendant');
+  }
+  function choose(i) {
+    const hit = hits[i];
+    if (!hit) return;
+    box.value = ''; drawHits(); hit.run();
+  }
+  box.addEventListener('input', () => {
+    const q = foldDiacritics(box.value.trim());
+    const rank = s => { const f = foldDiacritics(s); return f.startsWith(q) ? 0 : f.includes(` ${q}`) ? 1 : f.includes(q) ? 2 : 9; };
+    const top = (list, n) => list.map(x => ({ ...x, r: rank(x.label) })).filter(x => x.r < 9).sort((a, b) => a.r - b.r || a.label.localeCompare(b.label)).slice(0, n);
+    hits = !q ? [] : [
+      ...top(artistRows('archive').map(r => ({ label: r.name, kind: 'artist', run: () => showArtist(r.key, null) })), 7),
+      ...top([...new Set(shows.map(s => s.venueName))].map(v => ({ label: v, kind: 'venue', run: () => go('shows', { range: 'all', venue: v }) })), 3),
+      ...top(commonSounds(200).map(s => ({ label: s, kind: 'sound', run: () => go('shows', { range: 'all', sound: s }) })), 3),
+    ];
+    cursor = 0; drawHits();
+  });
+  box.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); cursor = (cursor + (e.key === 'ArrowDown' ? 1 : -1) + hits.length) % (hits.length || 1); drawHits(); }
+    else if (e.key === 'Enter') choose(cursor);
+    else if (e.key === 'Escape') { box.value = ''; drawHits(); box.blur(); }
+  });
+  box.addEventListener('blur', () => { results.hidden = true; box.setAttribute('aria-expanded', 'false'); });
+
+  // ── Data ─────────────────────────────────────────────────────────────────
+  async function loadShows() {
+    const res = await fetch(CALENDAR);
+    if (!res.ok) throw new Error(`echtzeitmusik.de answered ${res.status}`);
+    const list = parseEvents(fixMojibake(new TextDecoder('windows-1252').decode(await res.arrayBuffer())));
+    if (!list.length) throw new Error('the calendar page has no listings');
+    learnSeriesTitles(list.map(ev => ev.infoText));
+    return list.map(Insights.enrich).filter(s => s.start).sort((a, b) => a.start - b.start);
+  }
+  async function readArchive() {
+    try { archive = await CatalogueDB.getAll(); } catch (e) { archive = []; }
+  }
+  // The site only lists what is ahead; the archive is how the past is kept.
+  async function keepInArchive() {
+    for (const s of shows) {
+      const name = new Map(s.artists.map(a => [a.key, normalizeArtistName(a.name)]));
+      for (const a of s.artists) {
+        const partners = new Set(s.sets.filter(set => set.includes(a.key)).flat().filter(k => k !== a.key));
+        await CatalogueDB.upsertFromEvent({
+          name: a.name, instruments: a.instruments, genres: a.genres, ...a.links,
+          venue: { name: s.venueName, city: '' }, date: s.day, time: s.time, address: s.address,
+          description: s.infoText, collaborators: [...partners].map(k => name.get(k)),
         });
       }
     }
-    return results;
+    await CatalogueDB.maintain();
   }
-
-  // Simple instrument-word check for export analysis — uses shared INSTRUMENT_SET from parser.js
-  const EXPORT_INST_SET = INSTRUMENT_SET;
-
-  function containsInstrumentCheck(text) {
-    const t = text.toLowerCase();
-    const words = t.split(/[\s,;/]+/).filter(Boolean);
-    for (const w of words) {
-      const clean = w.replace(/[^a-z0-9]/g, '');
-      if (clean.length > 0 && EXPORT_INST_SET.has(clean)) return true;
-    }
-    return false;
-  }
-
-  function toggleWatchArtist(name, el) {
-    name = normalizeArtistName(name);
-    const idx = watchedArtists.indexOf(name);
-    if (idx === -1) {
-      watchedArtists.push(name);
-      el.textContent = '✓ Following';
-      chrome.runtime.sendMessage({ action: 'artistFollowed', name }).then(r => {
-        if (r?.ok && r.upcoming > 0) {
-          showPageToast(`🔔 ${r.artistName}: ${r.eventInfo} (in ${r.label})`);
-        } else if (r?.ok) {
-          showPageToast(`ℹ No upcoming events found for ${name}`);
-        } else {
-          showPageToast(`⚠ Could not check events: ${r?.error || 'unknown error'}`);
-        }
-      }).catch(e => { showPageToast(`⚠ Failed: ${e.message || e}`); });
-    } else {
-      watchedArtists.splice(idx, 1);
-      el.textContent = '+ Follow artist';
-    }
-    el.classList.toggle('followed');
-    chrome.storage.local.set({ watchedArtists });
-    // Also update table cells
-    document.querySelectorAll(`.follow-artist[data-artist="${CSS.escape(name)}"]`).forEach(other => {
-      if (other === el) return;
-      other.textContent = el.textContent === '✓ Following' ? '✓ Following' : '+ Follow';
-      other.classList.toggle('followed');
-    });
-  }
-
-  function showError(msg) {
-    errorEl.textContent = msg;
-    errorEl.classList.remove('hidden');
-  }
-
-
-
-  function renderCalendar() {
-    const cs = document.getElementById('calendar-section');
-    document.querySelectorAll('#overview, #keywords-section, #top-artists, #following-section, #catalogue-section').forEach(el => el.classList.add('hidden'));
-    cs.classList.remove('hidden');
-
-    const month = calDate.getMonth();
-    const year = calDate.getFullYear();
-    document.getElementById('cal-month-label').textContent = new Date(year, month).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-
-    const calEvents = events.filter(ev => {
-      const d = parseEventDateTime(ev.dateStr, ev.time);
-      if (!d) return false;
-      if (d.getFullYear() !== year || d.getMonth() !== month) return false;
-      return watchedArtists.some(a => matchesArtist(ev.infoText, a));
-    });
-
-    calEvents.sort((a, b) => {
-      const da = parseEventDateTime(a.dateStr, a.time);
-      const db = parseEventDateTime(b.dateStr, b.time);
-      return da - db || a.time.localeCompare(b.time);
-    });
-
-    const dayGroups = {};
-    calEvents.forEach(ev => {
-      const d = parseEventDateTime(ev.dateStr, ev.time);
-      const day = d.getDate();
-      if (!dayGroups[day]) dayGroups[day] = [];
-      dayGroups[day].push(ev);
-    });
-
-    renderCalRuler(dayGroups, month, year);
-    renderCalTimeline(dayGroups);
-  }
-
-  function renderCalRuler(dayGroups, month, year) {
-    const daysInMonth = new Date(year, month + 1, 0).getDate();
-    const today = new Date();
-    const isCurrentMonth = today.getMonth() === month && today.getFullYear() === year;
-
-    let html = '';
-    for (let d = 1; d <= daysInMonth; d++) {
-      const hasEvents = !!dayGroups[d];
-      const isToday = isCurrentMonth && d === today.getDate();
-      html += `<div class="cal-ruler-day${hasEvents ? ' has-events' : ''}${isToday ? ' today' : ''}">
-        <span class="day-num">${d}</span>
-        <span class="day-dot" style="background:${hasEvents ? '#ffd54f' : 'transparent'}"></span>
-      </div>`;
-    }
-    document.getElementById('cal-ruler').innerHTML = html;
-  }
-
-  function renderCalTimeline(dayGroups) {
-    const container = document.getElementById('cal-timeline');
-    const days = Object.keys(dayGroups).map(Number).sort((a, b) => a - b);
-
-    if (days.length === 0) {
-      container.innerHTML = '<div class="cal-empty">No concerts from followed artists this month. Track some with +Follow on the Schedule tab.</div>';
-      return;
-    }
-
-    const monthName = calDate.toLocaleDateString('en-US', { month: 'short' });
-
-    let html = '';
-    days.forEach(day => {
-      const evs = dayGroups[day];
-      const weekday = new Date(calDate.getFullYear(), calDate.getMonth(), day).toLocaleDateString('en-US', { weekday: 'short' });
-      html += `<div class="cal-day-group">
-        <div class="cal-day-marker has-events">${day}</div>
-        <div class="cal-day-header">${monthName} ${day} · ${weekday}</div>`;
-      evs.forEach(ev => {
-        const artists = watchedArtists.filter(a => matchesArtist(ev.infoText, a));
-        const artistStr = artists.map(escapeHtml).join(', ');
-        html += `<div class="cal-event">
-          <span class="cal-event-time">${ev.time}</span>
-          <span class="cal-event-artist">${escapeHtml(artistStr)}</span>
-          <span class="cal-event-venue">${escapeHtml(ev.venueName)}</span>
-        </div>`;
-      });
-      html += '</div>';
-    });
-
-    container.innerHTML = html;
-  }
-
-  // Calendar navigation
-  document.getElementById('cal-prev').addEventListener('click', () => {
-    calDate.setMonth(calDate.getMonth() - 1);
-    renderCalendar();
-  });
-  document.getElementById('cal-next').addEventListener('click', () => {
-    calDate.setMonth(calDate.getMonth() + 1);
-    renderCalendar();
-  });
-
-  const dismissedIds = new Set();
-  const shownIds = new Set();
-  let notifMode = 'on';
-
-  function loadState() {
-    chrome.storage.local.get(['dismissedNotifIds', 'shownToastIds', 'notifMode'], (result) => {
-      (result.dismissedNotifIds || []).forEach(id => dismissedIds.add(id));
-      (result.shownToastIds || []).forEach(id => shownIds.add(id));
-      notifMode = result.notifMode || 'on';
-      // On-load check — only for IDs not already shown
-      chrome.storage.local.get('unreadNotifications', async (result) => {
-        const list = result.unreadNotifications || [];
-        for (const n of list) {
-          if (shouldSkip(n.id)) continue;
-          showToast(n.artistName, n.eventInfo, n.id);
-          persistShown(n.id);
-        }
-        // Prune shownToastIds: keep only IDs that match current notifications
-        const validIds = new Set(list.map(n => n.id));
-        const pruned = (result.shownToastIds || []).filter(id => validIds.has(id));
-        if (pruned.length !== (result.shownToastIds || []).length) {
-          chrome.storage.local.set({ shownToastIds: pruned });
-        }
-      });
-    });
-  }
-  loadState();
-
-  chrome.storage.onChanged.addListener((changes) => {
-    if (changes.dismissedNotifIds) {
-      (changes.dismissedNotifIds.newValue || []).forEach(id => dismissedIds.add(id));
-    }
-    if (changes.notifMode) {
-      notifMode = changes.notifMode.newValue || 'on';
-    }
-    if (changes.shownToastIds) {
-      (changes.shownToastIds.newValue || []).forEach(id => shownIds.add(id));
-    }
-  });
-
-  function shouldSkip(id) {
-    return notifMode === 'off' || dismissedIds.has(id) || shownIds.has(id);
-  }
-
-  function persistGet(keys) {
-    return new Promise(resolve => chrome.storage.local.get(keys, resolve));
-  }
-
-  function persistSet(obj) {
-    return new Promise(resolve => chrome.storage.local.set(obj, resolve));
-  }
-
-  async function persistShown(id) {
-    shownIds.add(id);
-    const result = await persistGet('shownToastIds');
-    const list = result.shownToastIds || [];
-    if (list.includes(id)) return;
-    list.push(id);
-    await persistSet({ shownToastIds: list });
-  }
-
-  chrome.runtime.onMessage.addListener((msg) => {
-    if (msg.action === 'showToast' && !shouldSkip(msg.notifId)) {
-      showToast(msg.artistName, msg.eventInfo, msg.notifId);
-      persistShown(msg.notifId);
-    }
-  });
-
-  async function persistDismiss(notifId) {
-    dismissedIds.add(notifId);
-    const result = await persistGet('dismissedNotifIds');
-    const list = result.dismissedNotifIds || [];
-    if (list.includes(notifId)) return;
-    list.push(notifId);
-    await persistSet({ dismissedNotifIds: list });
-  }
-
-  function showPageToast(message) {
-    let container = document.getElementById('ech-toast-container');
-    if (!container) {
-      container = document.createElement('div');
-      container.id = 'ech-toast-container';
-      container.style.cssText = 'all:initial;position:fixed;bottom:16px;right:16px;z-index:2147483647;display:flex;flex-direction:column-reverse;gap:8px;';
-      document.body.appendChild(container);
-    }
-    const host = document.createElement('div');
-    host.style.cssText = 'all:initial;';
-    const shadow = host.attachShadow({ mode: 'closed' });
-    shadow.innerHTML = `
-  <style>
-  *{margin:0;padding:0;box-sizing:border-box}
-  .to{background:#1e1e0a;border:1px solid #4a4a1a;border-left:3px solid #ffd54f;border-radius:6px;padding:10px 14px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:13px;color:#e0e0e0;max-width:380px;box-shadow:0 4px 16px rgba(0,0,0,0.4);display:flex;align-items:flex-start;gap:8px;animation:in .3s ease}
-  @keyframes in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
-  .msg{flex:1;min-width:0}
-  .x{flex-shrink:0;background:none;border:none;color:#666;cursor:pointer;font-size:16px;padding:2px;line-height:1}
-  .x:hover{color:#e57373}
-  </style><div class="to"><div class="msg">${esc(message)}</div><button class="x">✕</button></div>`;
-    container.appendChild(host);
-    shadow.querySelector('.x').onclick = () => host.remove();
-    setTimeout(() => { if (host.parentNode) host.remove(); }, 5000);
-  }
-
-  function showToast(artist, info, notifId) {
-    if (shouldSkip(notifId)) return;
-
-    let container = document.getElementById('ech-toast-container');
-    if (!container) {
-      container = document.createElement('div');
-      container.id = 'ech-toast-container';
-      container.style.cssText = 'all:initial;position:fixed;bottom:16px;right:16px;z-index:2147483647;display:flex;flex-direction:column-reverse;gap:8px;';
-      document.body.appendChild(container);
-    }
-
-    const host = document.createElement('div');
-    host.style.cssText = 'all:initial;';
-
-    const shadow = host.attachShadow({ mode: 'closed' });
-    shadow.innerHTML = `
-  <style>
-  *{margin:0;padding:0;box-sizing:border-box}
-  .to {
-    background:#1e1e0a;border:1px solid #4a4a1a;border-left:3px solid #ffd54f;
-    border-radius:6px;padding:10px 14px;
-    font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:13px;
-    color:#e0e0e0;max-width:380px;box-shadow:0 4px 16px rgba(0,0,0,0.4);
-    display:flex;align-items:flex-start;gap:8px;animation:in .3s ease;
-  }
-  @keyframes in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
-  .i{flex:1;min-width:0}
-  .a{font-weight:700;color:#ffd54f}
-  .d{color:#bbb;margin-top:2px}
-  .x{flex-shrink:0;background:none;border:none;color:#666;cursor:pointer;font-size:16px;padding:2px;line-height:1}
-  .x:hover{color:#e57373}
-  </style>
-  <div class="to"><div class="i"><div class="a">${esc(artist)}</div><div class="d">${esc(info)}</div></div><button class="x">✕</button></div>`;
-
-    container.appendChild(host);
-
-    const btn = shadow.querySelector('.x');
-    btn.onclick = () => {
-      host.remove();
-      if (notifId) persistDismiss(notifId);
-    };
-
-    const timeout = 5000;
-    setTimeout(() => {
-      if (host.parentNode) host.remove();
-    }, timeout);
-  }
-
-  const esc = escapeHtml;
-
-  /* -------- CATALOGUE -------- */
-
-  let catalogueArtists = [];
-  let catalogueFiltered = [];
-
-  async function renderCatalogue() {
-    // Hide other sections
-    document.querySelectorAll('#overview, #keywords-section, #top-artists, #following-section, #calendar-section').forEach(el => el.classList.add('hidden'));
-    const cs = document.getElementById('catalogue-section');
-    cs.classList.remove('hidden');
-
-    await CatalogueDB.init();
-    const removed = await CatalogueDB.dedupEvents();
-    // One-time rebuild of corrupted venue/collaborator counts
-    const preSyncInfo = await CatalogueDB.getSyncInfo();
-    if (!preSyncInfo?.countsRebuilt) {
-      await CatalogueDB.rebuildCounts();
-      await CatalogueDB.setSyncInfo({ ...preSyncInfo, countsRebuilt: true });
-    }
-    // Clean any self-collaborations from DB (case-insensitive match)
-    const allArtists = await CatalogueDB.getAll();
-    for (const a of allArtists) {
-      if (!a.collaborators || a.collaborators.length === 0) continue;
-      const before = a.collaborators.length;
-      a.collaborators = a.collaborators.filter(function(c) {
-        return typeof c === 'string' ? c.toLowerCase() !== a.name.toLowerCase() : c.name.toLowerCase() !== a.name.toLowerCase();
-      });
-      if (a.collaborators.length !== before) await CatalogueDB.putArtist(a);
-    }
-    // One-time migration: lowercase all normalizedKeys and merge case-variant duplicates
-    if (!preSyncInfo?.keysLowered) {
-      const allForMerge = await CatalogueDB.getAll();
-      const byNorm = new Map();
-      for (const a of allForMerge) {
-        const norm = a.name.toLowerCase();
-        if (!byNorm.has(norm)) byNorm.set(norm, []);
-        byNorm.get(norm).push(a);
-      }
-      for (const [norm, group] of byNorm) {
-        if (group.length < 2) {
-          // Single entry: just lowercase its key
-          const a = group[0];
-          const oldKey = a.normalizedKey || a.name;
-          const lowered = oldKey.toLowerCase();
-          if (lowered !== oldKey) {
-            a.normalizedKey = lowered;
-            await CatalogueDB.deleteArtist(oldKey);
-            await CatalogueDB.putArtist(a);
-          }
-          continue;
-        }
-        // Multiple entries: merge into the one with the best data
-        group.sort(function(x, y) { return (y.events?.length || 0) - (x.events?.length || 0); });
-        const keep = group[0];
-        const keepOldKey = keep.normalizedKey || keep.name;
-        keep.normalizedKey = norm;
-        for (let i = 1; i < group.length; i++) {
-          const mergeA = group[i];
-          if (mergeA.events) {
-            if (!keep.events) keep.events = [];
-            for (const ev of mergeA.events) {
-              const key = `${ev.date}|${ev.venue || ''}|${(ev.time || '').replace(/[^\d.:]/g, '')}`;
-              if (!keep.events.some(function(e) { return `${e.date}|${e.venue || ''}|${(e.time || '').replace(/[^\d.:]/g, '')}` === key; })) {
-                keep.events.push(ev);
-              }
-            }
-          }
-          if (mergeA.venues) {
-            if (!keep.venues) keep.venues = [];
-            for (const v of mergeA.venues) {
-              const key = v.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-              if (!keep.venues.some(function(w) { return w.name.toLowerCase().replace(/[^a-z0-9]/g, '') === key; })) {
-                keep.venues.push(v);
-              } else {
-                const existing = keep.venues.find(function(w) { return w.name.toLowerCase().replace(/[^a-z0-9]/g, '') === key; });
-                existing.count = (existing.count || 0) + (v.count || 0);
-              }
-            }
-          }
-          if (mergeA.collaborators) {
-            if (!keep.collaborators) keep.collaborators = [];
-            for (const c of mergeA.collaborators) {
-              if (!keep.collaborators.some(function(kc) { return (typeof kc === 'string' ? kc : kc.name).toLowerCase() === (typeof c === 'string' ? c : c.name).toLowerCase(); })) {
-                keep.collaborators.push(c);
-              }
-            }
-          }
-          if (mergeA.instruments) {
-            if (!keep.instruments) keep.instruments = [];
-            for (const inst of mergeA.instruments) {
-              if (!keep.instruments.some(function(ki) { return ki.name.toLowerCase() === inst.name.toLowerCase(); })) {
-                keep.instruments.push(inst);
-              }
-            }
-          }
-          if (mergeA.genres) {
-            if (!keep.genres) keep.genres = [];
-            for (const g of mergeA.genres) {
-              if (!keep.genres.includes(g)) keep.genres.push(g);
-            }
-          }
-          if (mergeA.links) {
-            if (!keep.links) keep.links = {};
-            for (const [platform, url] of Object.entries(mergeA.links)) {
-              if (!keep.links[platform]) keep.links[platform] = url;
-            }
-          }
-          await CatalogueDB.deleteArtist(mergeA.normalizedKey || mergeA.name);
-        }
-        await CatalogueDB.deleteArtist(keepOldKey);
-        await CatalogueDB.putArtist(keep);
-      }
-      await CatalogueDB.setSyncInfo({ ...preSyncInfo, keysLowered: true });
-    }
-    // Silently purge any non-artist entries (instruments, noise words, etc.)
-    const allRaw = await CatalogueDB.getAll();
-    const badKeys = allRaw.filter(a => looksLikeNonArtist(a.name)).map(a => a.normalizedKey);
-    for (const k of badKeys) await CatalogueDB.deleteArtist(k);
-    // Normalize any un-expanded instrument abbreviations in DB
-    for (const a of allRaw) {
-      if (badKeys.includes(a.normalizedKey)) continue;
-      if (!a.instruments || a.instruments.length === 0) continue;
-      let changed = false;
-      for (const inst of a.instruments) {
-        const expanded = expandSingleInstrument(inst.name);
-        if (expanded !== inst.name) { inst.name = expanded; changed = true; }
-      }
-      if (changed) await CatalogueDB.putArtist(a);
-    }
-    catalogueArtists = await CatalogueDB.getAll();
-    // watchedArtists (chrome.storage.local) is the source of truth for follow
-    // state — a catalogue row's own `followed` flag can be stale if the
-    // artist was followed from the popup or the top-artist-card instead of
-    // from here. Overlay it so the checkmark is always correct on load.
-    {
-      const watchedSet = new Set(watchedArtists.map(n => normalizeArtistName(n).toLowerCase()));
-      for (const a of catalogueArtists) {
-        a.followed = watchedSet.has(normalizeArtistName(a.name).toLowerCase());
-      }
-    }
-    // Populate instrument filter
-    const instruments = new Set();
-    const venues = new Set();
-    for (const a of catalogueArtists) {
-      if (a.instruments) a.instruments.forEach(i => instruments.add(i.name));
-      if (a.venues) a.venues.forEach(v => venues.add(v.name));
-    }
-    populateCatSelect(document.getElementById('catalogue-filter-instrument'), instruments, 'instrument');
-    populateCatSelect(document.getElementById('catalogue-filter-venue'), venues, 'venue');
-
-    applyCatalogueFilters();
-  }
-
-  function populateCatSelect(select, values, label) {
-    const current = select.value;
-    select.innerHTML = `<option value="">All ${label}s</option>`;
-    for (const v of [...values].sort()) {
-      const opt = document.createElement('option');
-      opt.value = v;
-      opt.textContent = v;
-      select.appendChild(opt);
-    }
-    select.value = current;
-  }
-
-  function applyCatalogueFilters() {
-    const q = document.getElementById('catalogue-search').value.toLowerCase().trim();
-    const inst = document.getElementById('catalogue-filter-instrument').value;
-    const venue = document.getElementById('catalogue-filter-venue').value;
-    const sort = document.getElementById('catalogue-sort').value;
-
-    catalogueFiltered = catalogueArtists.filter(a => {
-      if (q && !catMatchesSearch(a, q)) return false;
-      if (inst && !a.instruments?.some(i => i.name === inst)) return false;
-      if (venue && !a.venues?.some(v => v.name === venue)) return false;
-      return true;
-    });
-
-    catalogueFiltered.sort((a, b) => {
-      if (sort === 'name') return a.name.localeCompare(b.name);
-      if (sort === 'recent') return (b.lastSeen || '').localeCompare(a.lastSeen || '');
-      if (sort === 'venues') return (b.venues?.length || 0) - (a.venues?.length || 0);
-      return (b.events?.length || 0) - (a.events?.length || 0);
-    });
-
-    renderCatalogueList();
-  }
-
-  function catMatchesSearch(artist, q) {
-    if (artist.name.toLowerCase().includes(q)) return true;
-    if (artist.aliases?.some(a => a.toLowerCase().includes(q))) return true;
-    if (artist.instruments?.some(i => i.name.toLowerCase().includes(q))) return true;
-    if (artist.venues?.some(v => v.name.toLowerCase().includes(q))) return true;
-    if (artist.genres?.some(g => g.toLowerCase().includes(q))) return true;
-    if (artist.tags?.some(t => t.toLowerCase().includes(q))) return true;
-    return false;
-  }
-
-  function renderCatalogueList() {
-    const list = document.getElementById('catalogue-list');
-    const count = document.getElementById('catalogue-count');
-    const empty = document.getElementById('catalogue-empty');
-
-    if (catalogueArtists.length === 0) {
-      list.innerHTML = '';
-      count.textContent = '';
-      empty.classList.remove('hidden');
-      return;
-    }
-    empty.classList.add('hidden');
-
-    if (catalogueFiltered.length === 0) {
-      list.innerHTML = '<div style="text-align:center;padding:24px;color:#555;">No artists match your filters.</div>';
-      count.textContent = '0 artists';
-      return;
-    }
-
-    count.textContent = `${catalogueFiltered.length} artist${catalogueFiltered.length !== 1 ? 's' : ''}`;
-    const searchName = (n) => encodeURIComponent(n);
-
-    list.innerHTML = catalogueFiltered.map((a, i) => {
-      const instruments = (a.instruments || []).map(inst => expandSingleInstrument(inst.name)).join(', ');
-      const topVenues = (a.venues || []).sort((x, y) => (y.count || 0) - (x.count || 0)).slice(0, 3)
-        .map(v => `${v.name} (${v.count})`).join(', ');
-      const eventCount = a.events?.length || 0;
-      const sn = searchName(a.name);
-      const artistLinks = a.links || {};
-      const discovery = createMusicSearchLinks(a.name, artistLinks);
-      const searchLinks = discovery.outerHTML;
-
-      // Detail section (hidden by default, shown on click)
-      const allVenues = (a.venues || []).sort((x, y) => (y.count || 0) - (x.count || 0))
-        .map(v => `${escapeHtml(v.name)} <span class="detail-count">(${v.count})</span>`).join(', ') || '—';
-      const allInstruments = (a.instruments || []).map(inst => escapeHtml(expandSingleInstrument(inst.name))).join(', ') || '—';
-      const allGenres = (a.genres || []).join(', ') || '—';
-      // Recurring collaborators only (3+ shared events across the archive).
-      const collabs = CatalogueDB.filterCollaborators(a, COLLAB_MIN_SHARED).map(function(c) {
-        return escapeHtml(c.name) + ' <span class="detail-count">(' + c.count + ')</span>';
-      }).join(', ') || '—';
-      // The archive keeps every event ever seen. Show upcoming shows first (as
-      // is), then the most-recent past shows greyed out — so nothing is lost and
-      // the current status reads at a glance.
-      const todayStr = new Date().toISOString().slice(0, 10);
-      const sortedEvents = (a.events || []).slice().sort((x, y) => (y.date || '').localeCompare(x.date || ''));
-      const upcoming = sortedEvents.filter(ev => ev.date && ev.date >= todayStr).reverse();
-      const past = sortedEvents.filter(ev => !ev.date || ev.date < todayStr);
-      const eventRow = (ev, isPast) =>
-        `<div class="detail-event${isPast ? ' detail-event-past' : ''}"><span class="detail-date">${escapeHtml(ev.date || '')}</span> <span class="detail-venue">${escapeHtml(ev.venue || '')}</span></div>`;
-      const allEvents = [
-        ...upcoming.map(ev => eventRow(ev, false)),
-        ...past.slice(0, 12).map(ev => eventRow(ev, true)),
-      ].join('') || '<div class="detail-event">No events recorded</div>';
-      const pastHidden = Math.max(0, past.length - 12);
-      const allEventsHtml = allEvents + (pastHidden ? `<div class="detail-event detail-event-more">+${pastHidden} earlier show${pastHidden !== 1 ? 's' : ''} in the archive</div>` : '');
-
-      // Build artist-specific links (bandcamp, soundcloud, website, youtube, spotify)
-      const detailLinks = [];
-      if (a.links?.bandcamp) detailLinks.push({ label: 'Bandcamp', url: a.links.bandcamp });
-      if (a.links?.soundcloud) detailLinks.push({ label: 'SoundCloud', url: a.links.soundcloud });
-      if (a.links?.youtube) detailLinks.push({ label: 'YouTube', url: a.links.youtube });
-      if (a.links?.spotify) detailLinks.push({ label: 'Spotify', url: a.links.spotify });
-      if (a.links?.website) detailLinks.push({ label: 'Website', url: a.links.website });
-      const linkHtml = detailLinks.length > 0 ? detailLinks.map(l => `<a href="${escapeHtml(l.url)}" target="_blank" rel="noopener" class="detail-link">${escapeHtml(l.label)}</a>`).join('') : '—';
-
-      return `<div class="catalogue-card" data-key="${esc(a.normalizedKey || a.name)}" tabindex="0">
-        <span class="rank">${i + 1}</span>
-        <div class="info">
-          <div class="name" title="${escapeHtml(a.name)}">${escapeHtml(a.name)}</div>
-          <div class="meta">
-            ${instruments ? `<span class="instrument">${escapeHtml(instruments)}</span>` : ''}
-            ${(a.genres || []).length > 0 ? `<span class="instrument">${escapeHtml((a.genres || []).slice(0, 2).join(', '))}</span>` : ''}
-            · <span class="count">${eventCount} concert${eventCount !== 1 ? 's' : ''}</span>
-            ${topVenues ? ` · ${escapeHtml(topVenues)}` : ''}
-            ${(a.links?.bandcamp || a.links?.soundcloud) ? `<span class="link-hint" title="Has links from event data">${a.links?.bandcamp ? '🔗' : ''}${a.links?.soundcloud ? ' ☁' : ''}</span>` : ''}
-          </div>
-        </div>
-        <div class="artist-links">${searchLinks}</div>
-        <div class="right-col">
-          <span class="follow-toggle${a.followed ? ' followed' : ''}" data-key="${esc(a.normalizedKey || a.name)}">${a.followed ? '✓ Following' : '+ Follow'}</span>
-        </div>
-        <div class="catalogue-detail hidden">
-          <div class="detail-section"><strong>Instruments:</strong> ${allInstruments}</div>
-          <div class="detail-section"><strong>Genres:</strong> ${allGenres}</div>
-          <div class="detail-section"><strong>Venues:</strong> ${allVenues}</div>
-          <div class="detail-section"><strong>Frequent collaborators:</strong> ${collabs}</div>
-          <div class="detail-section"><strong>Concert history:</strong>${allEventsHtml}</div>
-          ${Object.values(artistLinks).some(v => v) ? `<div class="detail-section"><strong>Links:</strong><div class="detail-links">${linkHtml}</div></div>` : ''}
-        </div>
-      </div>`;
-    }).join('');
-
-    // Follow toggles. `watchedArtists` (chrome.storage.local) is the single
-    // source of truth for who is followed — read by popup, the Following
-    // page, and the calendar view. This handler must only add/remove THIS
-    // one artist from that shared array (matching toggleWatchArtist's
-    // behaviour), never rebuild the whole array from catalogue records: a
-    // rebuild here would silently drop anyone followed via the popup or the
-    // top-artist-card, since their catalogue row's `followed` flag is never
-    // set by those other entry points. The display name (not the lowercased
-    // normalizedKey) is what goes into watchedArtists, so case-sensitive
-    // lookups elsewhere (artistMap[name], watchedArtists.includes(...)) keep
-    // matching correctly.
-    list.querySelectorAll('.follow-toggle').forEach(btn => {
-      btn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        const key = btn.dataset.key;
-        const artist = catalogueArtists.find(a => (a.normalizedKey || a.name) === key);
-        if (!artist) return;
-        const displayName = normalizeArtistName(artist.name);
-        const idx = watchedArtists.indexOf(displayName);
-        const newState = idx === -1;
-        if (newState) watchedArtists.push(displayName);
-        else watchedArtists.splice(idx, 1);
-        await CatalogueDB.setFollowed(artist.normalizedKey || displayName.toLowerCase(), newState);
-        artist.followed = newState;
-        btn.classList.toggle('followed', newState);
-        btn.textContent = newState ? '✓ Following' : '+ Follow';
-        chrome.storage.local.set({ watchedArtists });
-      });
-    });
-
-    // Click to expand/collapse detail
-    list.querySelectorAll('.catalogue-card').forEach(card => {
-      card.addEventListener('click', (e) => {
-        // Don't toggle if clicking a button or link
-        if (e.target.closest('.follow-toggle, .artist-actions, a')) return;
-        const detail = card.querySelector('.catalogue-detail');
-        if (detail) detail.classList.toggle('hidden');
-      });
-    });
-  }
-
-  // Build the archive-derived collaborator index: for every artist in the
-  // catalogue, keep only collaborators the pair has shared 3+ events with.
-  // Keyed by both normalized key and resolved-variant name so lookups from the
-  // feed-derived cards resolve regardless of which form we hold.
-  async function loadCollabIndex() {
-    collabIndex = new Map();
-    if (typeof CatalogueDB === 'undefined') return;
+  async function load() {
+    notice.hidden = true;
     try {
-      await CatalogueDB.init();
-      const all = await CatalogueDB.getAll();
-      for (const artist of all) {
-        const collabs = CatalogueDB.filterCollaborators(artist, COLLAB_MIN_SHARED);
-        if (!collabs.length) continue;
-        const keys = new Set([
-          artist.normalizedKey,
-          normalizeArtistName(artist.name || '').toLowerCase(),
-          resolveVariant(artist.name || '').toLowerCase(),
-        ].filter(Boolean));
-        keys.forEach(k => collabIndex.set(k, collabs));
-      }
-    } catch (e) { /* archive unavailable — cards fall back to no collaborators */ }
-  }
-
-  function archiveCollaborators(name) {
-    const candidates = [
-      normalizeArtistName(name).toLowerCase(),
-      resolveVariant(name).toLowerCase(),
-      String(name).toLowerCase(),
-    ];
-    for (const k of candidates) {
-      if (collabIndex.has(k)) return collabIndex.get(k);
+      shows = await loadShows();
+    } catch (e) {
+      console.warn('[echtzeit]', e);
+      notice.replaceChildren('The calendar could not be loaded. Your archive still works. ', h('button', { type: 'button', class: 'link', onclick: load }, 'Try again'));
+      notice.hidden = false;
     }
-    return [];
+    loaded = true;
+    scene = Insights.buildScene(shows, archive);
+    refresh();
+    if (!shows.length) return;
+    try {
+      const before = archive.length;
+      await keepInArchive();
+      await readArchive();
+      scene = Insights.buildScene(shows, archive);
+      // Only the views that read the archive change; do not redraw a map in use.
+      if (before !== archive.length && route().name === 'artists') refresh(); else drawPanel();
+    } catch (e) { console.warn('[echtzeit] archive', e); }
   }
 
-  async function collectAllArtists(parsedEvents) {
-    if (typeof CatalogueDB === 'undefined') return;
-    await CatalogueDB.init();
-    for (const ev of parsedEvents) {
-      const blocks = extractPerformanceBlocks(ev.infoText);
-      for (const block of blocks) {
-        for (const name of block) {
-          const instruments = catExtractInstruments(name, ev.infoText);
-          const genres = extractGenres(ev.infoText, name);
-          const blockCollabs = block.filter(function(n) { return resolveVariant(n).toLowerCase() !== resolveVariant(name).toLowerCase(); });
-          const artistLinks = ev.artistLinks?.[name] || { bandcamp: '', soundcloud: '', youtube: '', spotify: '', website: '' };
-          await CatalogueDB.upsertFromEvent({
-            name,
-            instruments,
-            genres,
-            bandcamp: artistLinks.bandcamp,
-            soundcloud: artistLinks.soundcloud,
-            youtube: artistLinks.youtube,
-            spotify: artistLinks.spotify,
-            website: artistLinks.website,
-            venue: { name: ev.venueName, city: '' },
-            date: catNormalizeDate(ev.dateStr),
-            time: ev.time,
-            address: ev.address,
-            description: ev.infoText,
-            collaborators: blockCollabs.map(function(n) { return resolveVariant(n); }),
-          });
-        }
-      }
+  $('export-data').addEventListener('click', e => {
+    e.preventDefault();
+    saveFile(`echtzeitmusik-${isoDay(new Date())}.json`, 'application/json', JSON.stringify({
+      exportedAt: new Date().toISOString(), following: watched, likedSounds: liked,
+      shows: shows.map(s => ({ date: s.day, time: s.time, venue: s.venueName, address: s.address, artists: s.artists.map(a => ({ name: a.name, instruments: a.instruments, genres: a.genres })), text: s.infoText })),
+      archive,
+    }, null, 2));
+  });
+
+  chrome.storage.onChanged.addListener(changes => {
+    if (changes.notifMode) remind = changes.notifMode.newValue !== 'off';
+    if (changes.watchedArtists) {
+      const list = changes.watchedArtists.newValue || [];
+      if (list.join('|') !== watched.join('|')) { setWatched(list); refresh(); }
     }
-  }
+  });
 
-  // catExtractInstruments and catNormalizeDate are now in shared/parser.js
-
-  function levenshtein(a, b) {
-    const m = a.length, n = b.length;
-    const dp = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
-    for (let i = 0; i <= m; i++) dp[i][0] = i;
-    for (let j = 0; j <= n; j++) dp[0][j] = j;
-    for (let i = 1; i <= m; i++) {
-      for (let j = 1; j <= n; j++) {
-        dp[i][j] = a[i-1] === b[j-1]
-          ? dp[i-1][j-1]
-          : 1 + Math.min(dp[i-1][j], dp[i][j-1], dp[i-1][j-1]);
-      }
-    }
-    return dp[m][n];
-  }
-
-  async function findDuplicateCandidates() {
-    const all = await CatalogueDB.getAll();
-    const candidates = [];
-    for (let i = 0; i < all.length; i++) {
-      for (let j = i + 1; j < all.length; j++) {
-        const a = all[i], b = all[j];
-        const keyA = (a.normalizedKey || '').toLowerCase();
-        const keyB = (b.normalizedKey || '').toLowerCase();
-        if (keyA === keyB) continue; // already same key
-        const dist = levenshtein(keyA, keyB);
-        if (dist <= 2) {
-          candidates.push({ a: a.name, b: b.name, keyA: a.normalizedKey, keyB: b.normalizedKey, dist });
-        }
-        // Also check if one name contains the other (e.g. "Aki Takase" / "Akio Takase")
-        if (keyA.includes(keyB) || keyB.includes(keyA)) {
-          const shorter = keyA.length < keyB.length ? keyA : keyB;
-          const longer = keyA.length < keyB.length ? keyB : keyA;
-          if (longer.length - shorter.length <= 4 && dist > 2) {
-            candidates.push({ a: a.name, b: b.name, keyA: a.normalizedKey, keyB: b.normalizedKey, dist, contains: true });
-          }
-        }
-      }
-    }
-    return candidates;
-  }
-
-  // Catalogue filter listeners
-  document.getElementById('catalogue-search')?.addEventListener('input', applyCatalogueFilters);
-  document.getElementById('catalogue-filter-instrument')?.addEventListener('change', applyCatalogueFilters);
-  document.getElementById('catalogue-filter-venue')?.addEventListener('change', applyCatalogueFilters);
-  document.getElementById('catalogue-sort')?.addEventListener('change', applyCatalogueFilters);
-
-  initAnalysis();
+  (async () => {
+    const s = await chrome.storage.local.get(['watchedArtists', 'likedSounds', 'artistMusic', 'notifMode']);
+    setWatched(s.watchedArtists);
+    liked = s.likedSounds || [];
+    music = s.artistMusic || {};
+    remind = s.notifMode !== 'off';
+    await readArchive();
+    render();
+    await load();
+  })();
 });

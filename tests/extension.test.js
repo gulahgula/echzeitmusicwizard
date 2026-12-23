@@ -58,10 +58,41 @@ test('series titles are learned from line-ups that share nobody', () => {
 });
 test('calendar export', () => {
   const ics = c.buildICS({ dateStr: '31.12.2026', time: '22.30', venueName: 'PAS', address: 'Weg 1, Berlin', infoText: 'Ann Lee - piano\nBo Berg - bass' });
-  assert.match(ics, /DTSTART:20261231T223000\r\nDTEND:20270101T003000/);
+  assert.match(ics, /DTSTART;TZID=Europe\/Berlin:20261231T223000\r\nDTEND;TZID=Europe\/Berlin:20270101T003000/);
   assert.match(ics, /SUMMARY:Ann Lee\\, Bo Berg @ PAS/);
   assert.match(ics, /UID:.+\r\nDTSTAMP:\d{8}T\d{6}Z/);
   assert.ok(ics.split('\r\n').every(l => Buffer.byteLength(l) <= 75));
+});
+
+// ── Insights: who is on, who fits, who plays with whom ──
+c.run('shared/insights.js');
+const plainOf = v => JSON.parse(JSON.stringify(v));
+const show = (id, infoText, venueName = 'PAS') => c.Insights.enrich({ id, infoText, venueName, dateStr: '15.01.2027', time: '20.00' });
+test('shows are ranked by follows, then partners, then sounds, and say why', () => {
+  const together = show('1', 'Ann Lee - piano\nBo Berg - bass');
+  const shows = [show('5', 'Fay Gold - harp'), show('4', 'Eve Hart - cello'), show('3', 'Bo Berg - bass\nCy Dahl - drums'), together];
+  const scene = c.Insights.buildScene(shows);
+  const ranked = c.Insights.rankShows(shows, { followed: new Set(['ann lee']), liked: ['cello'], scene });
+  assert.deepStrictEqual(plainOf(ranked.map(r => [r.ev.id, r.reasons.map(x => x.text)])), [
+    ['1', ['You follow Ann Lee']], ['3', ['Bo Berg plays with Ann Lee']], ['4', ['Cello, which you picked']], ['5', []]]);
+});
+test('the map joins people who share a set, counts repeats and leaves the band out', () => {
+  const scene = c.Insights.buildScene([show('1', 'FAUSTROLL 4\n\nAnn Lee - piano\nBo Berg - bass'), show('2', 'Ann Lee - piano\nBo Berg - bass')]);
+  assert.deepStrictEqual(plainOf(scene.links), [{ a: 'ann lee', b: 'bo berg', count: 2 }]);
+  assert.ok(!scene.people.has('faustroll 4'));
+});
+test('music lookup takes the right person or says it cannot tell', () => {
+  const pick = (...artists) => c.Insights.pickArtist('Ann Lee', ['piano'], { artists }).status;
+  assert.strictEqual(pick({ id: '1', name: 'Ann Lee', disambiguation: 'pianist, Berlin' }, { id: '2', name: 'Ann Lee', disambiguation: 'dance singer' }), 'found');
+  assert.strictEqual(pick({ id: '2', name: 'Ann Lee', disambiguation: 'dance singer' }), 'unsure');
+  assert.strictEqual(pick({ id: '1', name: 'Ann Lee' }, { id: '2', name: 'Ann Lee' }), 'several');
+  assert.strictEqual(pick({ id: '3', name: 'Anne Leeds' }), 'none');
+  const links = c.Insights.linksFromRelations([{ type: 'x', url: { resource: 'https://annlee.bandcamp.com/' } }, { type: 'official homepage', url: { resource: 'javascript:alert(1)' } }]);
+  assert.deepStrictEqual([links.bandcamp, links.website], ['https://annlee.bandcamp.com/', '']);
+});
+test('a link belongs to an artist only if it carries the name', () => {
+  assert.ok(c.isOwnUrl('Ann Lee', 'https://annlee.bandcamp.com/'));
+  assert.ok(!c.isOwnUrl('Ann Lee', 'https://venue.example/'));
 });
 
 // ── Service worker with a fake clock, storage and calendar ──
@@ -113,4 +144,24 @@ test('two shows on one evening both get a reminder', async () => {
   const w = worker();
   await w.check(15, 18, A + C);
   for (const v of ['Venue1', 'Venue3']) assert.ok(w.notes.some(n => n.includes(v)));
+});
+
+test('calendar feed', async () => {
+  const { bundle } = require('../feed/build.js');
+  const { createFeed } = await import(`data:text/javascript,${encodeURIComponent(bundle('none'))}`);
+  let now = Date.UTC(2027, 0, 10), visits = 0, up = false;
+  const feed = createFeed({ now: () => now, fetchPage: async () => { visits++; return new Response(up ? A + entry(2, '20.01.2027', '20.00').replace('Ann Lee', 'Bo Berg') : 'x', { status: up ? 200 : 503 }); } });
+  const get = q => feed(new Request(`https://feed.example/${q}`));
+  assert.strictEqual((await get('')).status, 400);
+  assert.strictEqual((await get('?a=Ann%20Lee')).status, 503);
+  up = true; now += 2 * 60000;
+  const res = await get('?a=ann%20lee%7CNobody%20Else');
+  assert.match(res.headers.get('content-type'), /^text\/calendar/);
+  const ics = await res.text();
+  assert.match(ics, /SUMMARY:Ann Lee @ Venue1/);
+  assert.ok(!ics.includes('Bo Berg'));
+  assert.ok((await (await get('?a=Nobody%20Else')).text()).includes('END:VCALENDAR'));
+  assert.strictEqual(visits, 2);                       // the second list came from memory
+  up = false; now += 3 * 3600000;
+  assert.match(await (await get('?a=Ann%20Lee')).text(), /Ann Lee/);   // site down: last copy
 });

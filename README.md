@@ -10,8 +10,12 @@ Browse concerts, discover artists and their instruments, follow musicians, and r
 - **Artist discovery** — automatic extraction of performers and instruments from event descriptions
 - **Following** — save artists to track their upcoming shows
 - **Notifications** — badge counter and toast alerts when followed artists are playing
-- **Calendar view** — monthly calendar of followed artists' events
-- **ICS export** — export individual events to your calendar app
+- **For you** — shows ranked by the artists you follow, the people they play with and the sounds you pick, each with its reason
+- **Listen before you go** — an artist's own music pages, looked up in MusicBrainz when you ask
+- **Scene map** — who plays with whom, as a map or a list
+- **Calendar view** — monthly calendar of followed artists' events or of all shows
+- **ICS export** — one show, or all shows by the artists you follow
+- **Calendar feed** — a small web function in [feed/](feed/README.md), not online yet
 
 ## Installation
 
@@ -27,6 +31,12 @@ Open `chrome://extensions`, enable Developer mode, click **Load unpacked**, and 
 
 ## Privacy
 
-This extension stores your followed artists and notification state locally in `chrome.storage.local`. It fetches concert data from echtzeitmusik.de — the same data visible on the public website. No data is transmitted anywhere else. The content script runs on all URLs solely to display toast notifications on any page; no data is collected.
+This extension stores your followed artists and notification state locally in `chrome.storage.local`. It fetches concert data from echtzeitmusik.de. When you press "Find music", the artist's name is sent to MusicBrainz. Nothing else leaves your device.
 
-See [PRIVACY.md](echtzeitmusik-extension/PRIVACY.md) for the full privacy policy.
+See [PRIVACY.md](echtzeitmusik-v3/PRIVACY.md) for the full privacy policy.
+
+## Tests
+
+```bash
+node --test tests/extension.test.js
+```

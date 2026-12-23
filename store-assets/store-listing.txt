@@ -2,7 +2,7 @@ CHROME WEB STORE LISTING
 =========================
 
 Extension Name: echtzeitmusik Berlin
-Version: 3.0.0
+Version: 3.2.0
 Category: Productivity (alt: News & Weather)
 Language: English
 
@@ -17,13 +17,15 @@ FEATURES
 • Tonight at a glance — browse concerts by day, week, month, or all time in a compact two-column popup.
 • Follow artists — one tap, and a reminder lands before their next show (a day / a few hours / an hour ahead) via native notifications.
 • Free-entry marker — shows with free admission are flagged automatically.
-• Artist index — filter the whole programme by instrument or genre and see who's playing, where, and with whom.
+• Tonight for you — the shows that fit you come first, and each one says why: an artist you follow, someone who plays with them, or a sound you picked.
+• Listen before you go — find an artist's own Bandcamp, SoundCloud, YouTube or website from the listing.
+• Scene map — see who plays with whom, and start from the artists you follow.
+• Artists — search everyone who is playing, by name or instrument.
 • Your archive — every artist you come across is catalogued locally: instruments, venues, frequent collaborators, and full past & upcoming concert history.
 • Calendar view — a clean month timeline of every date from the artists you follow.
-• One-tap discovery — jump from any artist to Bandcamp, SoundCloud, or a web search.
-• Export any event to your calendar (ICS).
+• Save one show, or every show by the artists you follow, to your calendar (ICS).
 
-All artist, instrument, and genre data is derived locally from the public echtzeitmusik.de calendar. Nothing is collected, transmitted, or shared — everything stays on your device.
+All artist, instrument, and genre data is derived locally from the public echtzeitmusik.de calendar. What you follow stays on your device: no accounts, no analytics. If you press "Find music", the artist's name is looked up in MusicBrainz, an open music database.
 
 SCREENSHOTS (1280x800, 24-bit PNG, no alpha — in this folder):
 1. 01-tonights-concerts.png   — the popup: tonight's programme, two-column cards, free-entry marker
@@ -32,12 +34,14 @@ SCREENSHOTS (1280x800, 24-bit PNG, no alpha — in this folder):
 4. 04-your-archive.png         — the local catalogue: instruments, collaborators, concert history
 5. 05-calendar.png             — month timeline of followed artists
 
+Screenshots 3 to 5 show the dashboard before 3.2.0 and need to be taken again before the next upload.
+
 At least one screenshot is required; up to five may be uploaded. (Promo tiles are optional and not included.)
 
 NOTES FOR REVIEW
 - Manifest V3.
 - Permissions: storage, alarms, activeTab, scripting, notifications.
-- Host access: https://echtzeitmusik.de/* only. Every network request goes there; nothing is sent out.
+- Host access: https://echtzeitmusik.de/* only. The calendar is read from there. The only other request goes to musicbrainz.org, which allows it for any page, and only when the user presses "Find music" or "Find their pages"; it contains the artist's name.
 - No content scripts. After you follow an artist from the popup, activeTab + scripting is used once to show a brief in-page confirmation banner on the tab you were viewing — nothing is read from the page.
 - Storage is local only (chrome.storage.local + a local IndexedDB catalogue).
 - Privacy policy included (PRIVACY.md).

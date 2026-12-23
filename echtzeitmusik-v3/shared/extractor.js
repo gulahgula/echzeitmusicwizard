@@ -783,6 +783,7 @@ function learnSeriesTitles(infoTexts) {
 }
 
 root.learnSeriesTitles = learnSeriesTitles;
+root.isSeriesTitle = name => seriesTitles.has(fold(clean(String(name))));
 root.extractEventArtists = extractEventArtists;
 root.fixMojibake = fixMojibake;
 root.EXTRACTOR_GENRES = GENRES;

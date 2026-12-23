@@ -263,54 +263,152 @@ function parseEventDateTime(dateStr, time) {
   return new Date(fullYear, parseInt(month) - 1, parseInt(day), hour || 0, minute || 0);
 }
 
-// iCalendar text for one listing (RFC 5545). The calendar gives no end time, so
-// a show is taken to last two hours.
-function buildICS(event, now = new Date()) {
-  const start = parseEventDateTime(event.dateStr, event.time);
-  if (!start) return '';
-  const end = new Date(start.getTime() + 2 * 3600000);
-  const p = n => String(n).padStart(2, '0');
-  const local = d => `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}T${p(d.getHours())}${p(d.getMinutes())}00`;
+// ── iCalendar (RFC 5545) ───────────────────────────────────────────────────
+// Times are always Berlin time, whatever zone the reader's computer is in.
+const ICS_TIMEZONE = [
+  'BEGIN:VTIMEZONE', 'TZID:Europe/Berlin',
+  'BEGIN:DAYLIGHT', 'TZOFFSETFROM:+0100', 'TZOFFSETTO:+0200', 'TZNAME:CEST', 'DTSTART:19700329T020000', 'RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU', 'END:DAYLIGHT',
+  'BEGIN:STANDARD', 'TZOFFSETFROM:+0200', 'TZOFFSETTO:+0100', 'TZNAME:CET', 'DTSTART:19701025T030000', 'RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU', 'END:STANDARD',
+  'END:VTIMEZONE',
+];
+
+// Lines longer than 75 bytes must be folded; count bytes so umlauts stay whole.
+function foldICSLine(line) {
+  const enc = new TextEncoder();
+  let out = '', size = 0;
+  for (const ch of line) {
+    const n = enc.encode(ch).length;
+    if (size + n > 73) { out += '\r\n '; size = 1; }
+    out += ch; size += n;
+  }
+  return out;
+}
+
+// One listing as VEVENT lines. The calendar gives no end time, so a show is
+// taken to last two hours.
+function icsEvent(event, stamp) {
+  const [day, month, year] = String(event.dateStr).replace(/\.\s*/g, '.').split('.').map(Number);
+  const [hour, minute] = String(event.time).split(/[.:]/).map(Number);
+  if (!day || !month || !year || Number.isNaN(hour)) return [];
+  const start = Date.UTC(Number(normalizeYear(year)), month - 1, day, hour, minute || 0);
+  const wall = ms => new Date(ms).toISOString().replace(/[-:]|\.\d{3}Z/g, '');   // wall-clock digits only
   const esc = t => String(t || '').replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/([,;])/g, '\\$1');
-  // Lines longer than 75 bytes must be folded; count bytes so umlauts stay whole.
-  const fold75 = line => {
-    let out = '', size = 0;
-    for (const ch of line) {
-      const n = new TextEncoder().encode(ch).length;
-      if (size + n > 73) { out += '\r\n '; size = 1; }
-      out += ch; size += n;
-    }
-    return out;
-  };
   const names = extractEventArtists(event.infoText || '').artists.map(a => a.name);
   const who = names.slice(0, 4).join(', ') + (names.length > 4 ? ` +${names.length - 4}` : '');
+  const uid = event.id ? String(event.id).replace(/[^\w.-]/g, '') : `${wall(start)}-${encodeURIComponent(event.venueName || 'show')}`;
   return [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//echtzeitmusik-extension//EN',
-    'BEGIN:VEVENT',
-    `UID:${local(start)}-${encodeURIComponent(event.venueName || 'show')}@echtzeitmusik-extension`,
-    `DTSTAMP:${now.toISOString().replace(/[-:]|\.\d{3}/g, '')}`,
-    `DTSTART:${local(start)}`, `DTEND:${local(end)}`,
+    'BEGIN:VEVENT', `UID:${uid}@echtzeitmusik-extension`, `DTSTAMP:${stamp}`,
+    `DTSTART;TZID=Europe/Berlin:${wall(start)}`, `DTEND;TZID=Europe/Berlin:${wall(start + 2 * 3600000)}`,
     `SUMMARY:${esc(who ? `${who} @ ${event.venueName}` : event.venueName)}`,
     `LOCATION:${esc([event.venueName, event.address].filter(Boolean).join(', '))}`,
     `DESCRIPTION:${esc(String(event.infoText || '').trim())}`,
-    'END:VEVENT', 'END:VCALENDAR',
-  ].map(fold75).join('\r\n') + '\r\n';
+    'END:VEVENT',
+  ];
 }
 
-function downloadICS(event) {
+function buildICS(events, { name = '', now = new Date() } = {}) {
+  const stamp = now.toISOString().replace(/[-:]|\.\d{3}/g, '');
+  const head = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//echtzeitmusik-extension//EN', 'METHOD:PUBLISH'];
+  if (name) head.push(`X-WR-CALNAME:${name}`, 'REFRESH-INTERVAL;VALUE=DURATION:PT6H', 'X-PUBLISHED-TTL:PT6H');
+  return [...head, ...ICS_TIMEZONE, ...[].concat(events).flatMap(ev => icsEvent(ev, stamp)), 'END:VCALENDAR']
+    .map(foldICSLine).join('\r\n') + '\r\n';
+}
+
+// One listing, or a list of them with the file name to use.
+function downloadICS(events, fileName) {
   if (typeof document === 'undefined') return;
-  const ics = buildICS(event);
-  if (!ics) return;
+  const ics = buildICS(events);
   const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `echtzeitmusik-${event.dateStr.replace(/\.\s*/g, '')}.ics`;
+  a.download = fileName || `echtzeitmusik-${events.dateStr.replace(/\.\s*/g, '')}.ics`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
 }
+// Every listing on a calendar page. Works on the raw HTML, without a DOM, so the
+// service worker, the dashboard and the calendar feed all read it the same way.
+function parseEvents(html) {
+  const events = [];
+  const blocks = html.split(/<!--\s*ENTRY:\s*#(\d+)\s+(\d{2})\.(\d{2})\.(\d{4})\s*-->/);
+
+  for (let i = 1; i + 4 < blocks.length; i += 5) {
+    const id = blocks[i];
+    const day = blocks[i + 1];
+    const month = blocks[i + 2];
+    const year = blocks[i + 3];
+    const block = blocks[i + 4];
+    const dateStr = buildDateStr(day, month, year);
+    const displayDate = `${day}. ${month}. ${normalizeYear(year)}`;
+
+    const addrMatch = block.match(/<div class="calender-entry-address">\s*([\s\S]*?)<\/div>/);
+    const address = addrMatch ? addrMatch[1].replace(/\s+/g, ' ').trim() : '';
+
+    const dayMatch = block.match(/<td align="left" class="tagUhrzeit">(\w+)<\/td>/);
+    const timeMatch = block.match(/<td align="right" class="tagUhrzeit">([\d.]+)<\/td>/);
+    const dayOfWeek = dayMatch ? dayMatch[1] : '';
+    const time = timeMatch ? timeMatch[1] : '';
+
+    const venueMatch = block.match(/<td colspan="5" align="center" valign="middle" class="name-box">([\s\S]*?)<\/td>/);
+    let venueName = '';
+    if (venueMatch) {
+      const inner = venueMatch[1];
+      const aMatch = inner.match(/<a[^>]*>([\s\S]*?)<\/a>/);
+      venueName = fixVenueSpacing(aMatch ? aMatch[1].replace(/\s+/g, ' ').trim() : inner.replace(/\s+/g, ' ').trim());
+    }
+
+    const hrefOf = m => (m ? m[1].replace(/&amp;/g, '&') : '');
+    const venueHref = venueMatch ? hrefOf(venueMatch[1].match(/<a[^>]*href="([^"]+)"/)) : '';
+    // The icon row links the venue page, its website and the map.
+    const iconHref = icon => hrefOf(block.match(new RegExp(`<a href="([^"]+)"[^>]*>\\s*<i class="material-icons"[^>]*>${icon}</i>`)));
+
+    const infoMatch = block.match(/<div class="calender-entry-info">([\s\S]*?)<\/div>\s*<\/td>/);
+    let infoHTML = '';
+    if (infoMatch) {
+      infoHTML = infoMatch[1];
+    }
+    let infoText = '';
+    if (infoMatch) {
+      infoText = infoMatch[1]
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<[^>]+>/g, '')
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&#(\d+);/g, (_, c) => String.fromCodePoint(+c))
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&amp;/g, '&')
+        .replace(/[\u2018\u2019\u201A\u201B\u2032\u2035]/g, "'")
+        .replace(/[\u201C\u201D\u201E\u201F\u2033\u2036]/g, '"')
+        .replace(/[ \t]+/g, ' ')
+        .trim();
+    }
+
+    const artistLinks = extractArtistLinks(infoHTML, infoText);
+
+    events.push({
+      id: `centry.${id}`,
+      dateStr,
+      dayOfWeek,
+      time,
+      address,
+      venueName,
+      venueHref,
+      venueWeb: iconHref('web_asset'),
+      mapHref: iconHref('place'),
+      freeEntry: detectFreeEntry(infoText),
+      infoText,
+      infoHTML,
+      artistLinks,
+      displayDate,
+    });
+  }
+
+  return events;
+}
+
 // Render untrusted HTML (fetched from echtzeitmusik.de) into `target`,
 // keeping only harmless formatting tags and http(s) links.
 function renderSanitizedHtml(target, html) {
@@ -482,123 +580,50 @@ function expandSingleInstrument(name) {
 }
 
 
-function extractArtistLinks(html, text) {
-  const combined = {};
-
-  if (!html) return combined;
-  if (typeof DOMParser === 'undefined') return combined;
-
-  const doc = new DOMParser().parseFromString(html, 'text/html');
-  const excludeDomains = ['facebook.com', 'google.com/maps', 'echtzeitmusik.de'];
-
-  doc.querySelectorAll('a[href^="http"]').forEach(a => {
-    const href = a.getAttribute('href') || '';
-    if (!href || excludeDomains.some(d => href.includes(d))) return;
-
-    const type = href.includes('bandcamp.com') ? 'bandcamp'
-      : href.includes('soundcloud.com') ? 'soundcloud'
-      : href.includes('youtube.com') || href.includes('youtu.be') ? 'youtube'
-      : href.includes('spotify.com') ? 'spotify'
-      : 'website';
-
-    // Try to extract artist name from bandcamp URL (artistname.bandcamp.com)
-    let urlArtistName = '';
-    if (type === 'bandcamp') {
-      const bcMatch = href.match(/https?:\/\/([^.]+)\.bandcamp\.com/);
-      if (bcMatch) urlArtistName = bcMatch[1].replace(/-/g, ' ');
-    } else if (type === 'soundcloud') {
-      const scMatch = href.match(/soundcloud\.com\/([^.\/]+)/);
-      if (scMatch) urlArtistName = scMatch[1].replace(/-/g, ' ');
-    }
-
-    // Try to match this link to an artist name by checking nearby text
-    const linkText = a.textContent.trim().toLowerCase();
-    let matchedName = null;
-
-    // First: try to match by URL-derived artist name against text lines
-    if (urlArtistName) {
-      const urlNameLower = urlArtistName.toLowerCase();
-      for (const line of text.split('\n')) {
-        const m = line.match(/^(.+?)\s*[-–—:]\s*(.+)$/);
-        if (!m) continue;
-        const name = m[1].trim();
-        if (name.toLowerCase().includes(urlNameLower) || urlNameLower.includes(name.toLowerCase())) {
-          matchedName = name;
-          break;
-        }
-      }
-    }
-
-    // Second: try to match by link text against text lines
-    if (!matchedName) {
-      for (const line of text.split('\n')) {
-        const m = line.match(/^(.+?)\s*[-–—:]\s*(.+)$/);
-        if (!m) continue;
-        const name = m[1].trim();
-        const clean = line.toLowerCase();
-        if (clean.includes(linkText) || linkText.includes(clean.split(/[-–—:]/)[0].trim())) {
-          matchedName = name;
-          break;
-        }
-      }
-    }
-
-    // Third: for platform links with no text match, use URL-derived name
-    if (!matchedName && urlArtistName && type !== 'website') {
-      // Capitalize words for display
-      matchedName = urlArtistName.replace(/\b\w/g, c => c.toUpperCase());
-    }
-
-    if (!matchedName) matchedName = linkText || type;
-
-    if (!combined[matchedName]) combined[matchedName] = { bandcamp: '', soundcloud: '', youtube: '', spotify: '', website: '' };
-    if (!combined[matchedName][type] || combined[matchedName][type].includes('/search')) {
-      combined[matchedName][type] = href;
-    }
+// Does this address carry the artist's name? "Dörner" may be spelled "dorner" or
+// "doerner" there.
+function isOwnUrl(name, url) {
+  let u;
+  try { u = new URL(url); } catch (e) { return false; }
+  const squash = s => foldDiacritics(s).replace(/[^a-z0-9]/g, '');
+  const parts = [...u.hostname.replace(/^www\./, '').split('.').slice(0, -1), ...u.pathname.split('/')].map(p => {
+    try { return squash(decodeURIComponent(p)); } catch (e) { return squash(p); }
   });
-
-  const textLinks = extractLinksFromText(text);
-  for (const [name, url] of Object.entries(textLinks)) {
-    const type = url.includes('bandcamp.com') ? 'bandcamp'
-      : url.includes('soundcloud.com') ? 'soundcloud'
-      : url.includes('youtube.com') || url.includes('youtu.be') ? 'youtube'
-      : url.includes('spotify.com') ? 'spotify'
-      : 'website';
-    if (!combined[name]) combined[name] = { bandcamp: '', soundcloud: '', youtube: '', spotify: '', website: '' };
-    if (!combined[name][type]) combined[name][type] = url;
-  }
-
-  return combined;
+  const oneWord = !/\s/.test(name.trim());
+  return [squash(name), squash(name.toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue'))]
+    .some(n => n.length >= 4 && parts.some(p => p === n || (!oneWord && n.length >= 7 && p.includes(n))));
 }
 
-// Extract URLs from plain text and match to nearby artist names
-// Extract URLs from plain text and match to nearby artist names
-function extractLinksFromText(text) {
-  const links = {};
-  if (!text) return links;
-
-  // Find all URLs in text
-  const urlRegex = /(https?:\/\/[^\s)>\]]+(?:bandcamp|soundcloud|youtube|spotify|vimeo|myspace|instagram|facebook|twitter|x\.com|music\.apple|mixcloud|reverbnation|hearthis|bandcamp)[^\s)>\]]*)/gi;
-  let match;
-  while ((match = urlRegex.exec(text)) !== null) {
-    const url = match[1];
-    // Find the nearest artist name before this URL
-    const beforeUrl = text.substring(0, match.index);
-    const lines = beforeUrl.split('\n').map(l => l.trim()).filter(Boolean);
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const line = lines[i];
-      const nameMatch = line.match(/^(.+?)\s*[-–—:]\s*(.+)$/);
-      if (nameMatch) {
-        const name = nameMatch[1].trim();
-        if (looksLikePersonName(name)) {
-          links[name] = url;
-          break;
-        }
-      }
+// Links in a listing that belong to one of its artists, keyed by artist name.
+// A link counts only when the artist's name is in the address itself
+// (benjaminflesser.bandcamp.com, .../mat-pogo-biography/). Venue, ticket and
+// label links therefore never end up on a performer.
+function extractArtistLinks(html, text) {
+  const out = {};
+  const raw = `${html || ''}\n${text || ''}`;
+  const urls = [...new Set((raw.match(/https?:\/\/[^\s<>"')\]]+/gi) || []).map(u => u.replace(/&amp;/g, '&').replace(/[.,;:]+$/, '')))];
+  if (!urls.length) return out;
+  const names = extractEventArtists(text || '').artists.map(a => a.name);
+  for (const url of urls) {
+    let u;
+    try { u = new URL(url); } catch (e) { continue; }
+    const host = u.hostname.replace(/^www\./, '');
+    if (/(?:^|\.)(?:facebook|google|goo|ra|reservix|eventbrite|instagram)\.[a-z]+$/.test(host) || host === 'echtzeitmusik.de') continue;
+    if (/\/(?:events?|concerts?|konzerte?|veranstaltung(?:en)?|programme?|tickets?|shows?)\//i.test(u.pathname)) continue;   // a venue's page about the show
+    const type = host.endsWith('bandcamp.com') ? 'bandcamp'
+      : host.endsWith('soundcloud.com') ? 'soundcloud'
+      : /(?:^|\.)youtu(?:be\.com|\.be)$/.test(host) ? 'youtube'
+      : host.endsWith('spotify.com') ? 'spotify'
+      : 'website';
+    for (const name of names) {
+      if (!isOwnUrl(name, url)) continue;
+      if (!out[name]) out[name] = { bandcamp: '', soundcloud: '', youtube: '', spotify: '', website: '' };
+      if (!out[name][type]) out[name][type] = url;
     }
   }
-  return links;
+  return out;
 }
+
 function createMusicSearchLinks(artistName, artistLinks = {}) {
   if (typeof document === 'undefined') return null;
   const name = encodeURIComponent(artistName);

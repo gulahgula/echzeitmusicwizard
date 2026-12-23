@@ -1,3 +1,27 @@
+# echtzeitmusik v3.2.0 (December 2026)
+
+**New dashboard.** Five pages (For you, Shows, Artists, Scene map, Calendar), one
+search for artists, venues and sounds, and one artist panel that opens from any
+name. Works on narrow windows, with the keyboard and in dark mode.
+
+- **For you**: shows ranked by who you follow, who plays with them, and the
+  sounds you pick. Every ranked show says why. The popup shows the same reasons.
+- **Listen before you go**: "Find music" asks MusicBrainz for an artist's own
+  pages. Only the name is sent, only on request, and an uncertain match says so.
+- **Scene map**: who shared a set with whom, for everyone or around the artists
+  you follow, with the same data as a list.
+- **Calendar**: download all shows by the artists you follow as one file. The
+  subscribable feed is ready in `feed/` but needs a host.
+
+**Fixed.**
+- Links in listings were often given to the wrong artist, or a venue's page to
+  the artist. A link now counts only if the artist's name is in its address.
+- Names keep their accents, and one spelling of ß no longer splits a person.
+- Calendar entries carry the Berlin time zone.
+- An archive entry whose key changed was stored twice.
+
+---
+
 # echtzeitmusik v3.1.0 (December 2026)
 
 **Artist detection.** Measured on the 98 listings online on 23 December 2026,
