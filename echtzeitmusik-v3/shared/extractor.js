@@ -12,7 +12,7 @@
 //        genres[], confidence, isGroup?, sources[]}], genres:[] }   (memoized)
 //    fixMojibake(str)  -> repairs UTF-8-stored-as-cp1252 text from the site
 //
-//  Benchmarked against a 118-event gold-labeled corpus (July 2026):
+//  v3.0 benchmark, 118-event gold-labeled corpus (July 2026; see CHANGELOG for 3.1):
 //    artists     F1 85.5  (old parser: 69.5)
 //    instruments F1 83.9  (old parser: 54.1)
 //    genres      F1 69.8  (old parser: 64.3)
@@ -82,7 +82,8 @@ const INSTRUMENT_WORDS = new Set([
   'objects','object','feedback','feedbacker','mixer','modular','effects','fx','pedals','oscillators',
   'radio','radios','antennas','microphone','microphones','amplifier','amplifiers','speakers',
   'reeds','reed','woodwinds','woodwind','brass','strings','daxophone','theremin','monochord',
-  'metals','springs','motors','snare',
+  'metals','springs','motors','snare','sirens','clavinet','polivoks','sousaphone','sousaphon','fiddle','fagott','basson',
+  'singing','synthesiser','synthesisers','bagpipes','viol','gamba','lute','theorbo','trombon','autoharp','autoharfe',
   // German
   'klavier','fluegel','gitarre','schlagzeug','schlagwerk','saxophon','trompete','posaune',
   'geige','bratsche','kontrabass','floete','klarinette','klarinetten','stimme','gesang',
@@ -143,7 +144,7 @@ const CREDIT_ROLES = new Set([
   'composition','konzept','concept','performance','dance','tanz','butoh','choreography',
   'video','visuals','film','light','licht','installation','text','poetry',
   'movement','movements','direction','regie','conducting','leitung','dj','djing',
-  'sounddesign','dramaturgie','improvisation','moderation','realisation','live','solo','electronics','mc','vj','turntablism',
+  'sounddesign','dramaturgie','improvisation','moderation','realisation','live','solo','sound','space','ceramics','printmaking','awkwardness','electronics','mc','vj','turntablism',
 ]);
 
 const GENRES = [
@@ -168,7 +169,7 @@ const NON_ACT_MARKERS = [
   'series','session','open mic','vernissage','finissage','ausstellung','exhibition',
   'release','premiere','edition','vol.','no.','nr.','presents','praesentiert',
   'lecture','screening','solikonzert','benefiz','kiezsalon','soundgallery','comedy club',
-  'gottesdienst','kostenlos','free entry',
+  'gottesdienst','kostenlos','free entry','konzert ','konzerte ','lesekreis',
 ];
 const STOP_WORDS = new Set([
   'concert','konzert','concerts','konzerte','live','programm','program','lineup','line-up',
@@ -178,6 +179,7 @@ const STOP_WORDS = new Set([
   'exhibition','installation','performance','food','drinks','bar','entry',
   'inside','outside','cast','sounds','solo','effects','audiovisionen',
   'soundtrack','orchestra','various','diverse','others','friends',
+  'improvisation','improvisations',
 ]);
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -186,6 +188,22 @@ const clean = s => s.replace(/\s+/g, ' ')
   .replace(/^[\s"'«»„“”*·•–—-]+|[\s"'«»„“”*·•,;:]+$/g, '')
   .replace(/\s*\([^)]*$/, '')            // unbalanced trailing "(fragment"
   .trim();
+
+// On their own ("2 x duo:") these describe a format, not an act.
+const LONE_FORMAT = new Set(['duo','trio','quartet','quartett','quintet','quintett','sextet','sextett','ensemble']);
+// Words that say how an act plays, not what: never stored as an instrument.
+const FORMAT_WORDS = new Set(['solo','live','duo','trio','av live','live av','live set','dj set','dj-set','space']);
+// "Altsaxophon", "Barockvioline": German compounds end in the instrument.
+const INSTRUMENT_SUFFIX = /(?:saxophone?|saxofon|klarinetten?|gitarren?|trompeten?|posaunen?|geige|violinen?|fl(?:oe|o)te|trommeln?|synthesi[sz]ers?|elektronik|electronics)$/;
+const COUNTRY = '(?:UK|GB|US|USA|IT|DE|FR|JP|CH|AT|NL|BE|ES|PT|SE|NO|DK|FI|PL|CZ|HU|GR|TR|RU|UA|KR|CN|TW|AU|NZ|CA|BR|AR|CL|MX|IL|IR|LB|EG|IE|IS|BER)';
+const TRAILING_COUNTRY = new RegExp(String.raw`(?:\s*,\s*|\s+)${COUNTRY}(?:\s*\/\s*${COUNTRY})*$`);
+const SET_PREFIX = /^-?\s*(?:(?:set|part|teil)\s*\d+|(?:first|second|third|1st|2nd|3rd|erstes|zweites|drittes|erster|zweiter|dritter)\s+(?:set|part|teil))\s*[:.-]\s*(?=\S)/i;
+// A set/part line prefix with a title in quotes after the credit is not part of it.
+const stripQuotedTitle = s => s.replace(/\s*:\s*"[^"]*"\s*$/, '');
+
+// Series names used as the first line of many unrelated listings. The seed is
+// small on purpose: learnSeriesTitles() finds the rest from the calendar.
+const seriesTitles = new Set(['experimontag','experimentik']);
 
 function isUrlLine(l) { return /https?:\/\/|www\.|\S+@\S+\.\S+/.test(l); }
 function isDateTimeLine(l) {
@@ -214,16 +232,23 @@ function isInstrumentish(tok) {
   if (/^[A-Z]{2,3}$/.test(raw) && !INSTRUMENT_ABBREV[t] && !CREDIT_ROLES.has(t)) return false;  // country codes US, KR, DE
   if (INSTRUMENT_ABBREV[t]) return true;
   if (INSTRUMENT_WORDS.has(t)) return true;
-  if (CREDIT_ROLES.has(t)) return true;
+  if (CREDIT_ROLES.has(t) || INSTRUMENT_SUFFIX.test(t)) return true;
   const words = t.split(/[\s-]+/);
   const head = words[words.length - 1];
+  if (INSTRUMENT_WORDS.has(t.split(/\s+/).pop())) return true;               // "motorised hurdy-gurdy"
   if (INSTRUMENT_WORDS.has(head) || CREDIT_ROLES.has(head)) return true;   // "bass clarinet", "butoh-dance"
   if (words.length >= 2 && INSTRUMENT_WORDS.has(words[0])) return true; // "piano solo"
   return false;
 }
+// Tokens of a slot as stored on the artist: "piano solo" -> "piano".
+function slotInstruments(toks) {
+  return toks.map(normInstrument)
+    .map(t => FORMAT_WORDS.has(t) ? '' : t.replace(/^solo\s+|\s+solo$/g, ''))
+    .filter(Boolean);
+}
 function isCreditish(tok) { return isInstrumentish(tok) || isGenreish(tok); }
 
-const SLOT_SEP = /\s*[,;/&+]\s*|\s+(?:und|and)\s+/i;
+const SLOT_SEP = /\s*[,;/&+]\s*|\s+(?:und|and|[-–—])\s+/i;
 
 function stripAsideParens(s) {
   return s.replace(/\s*\(([^)]{0,60})\)/g, (full, inner) => {
@@ -249,7 +274,7 @@ function isNameShaped(seg, { allowSingle = false, trusted = false } = {}) {
   let strong = 0;
   for (const w of words) {
     const bare = w.replace(/[^\p{L}\p{N}'.-]/gu, '');
-    if (!bare) return false;
+    if (!bare) { if (w === '&') continue; return false; }
     if (/^[\p{Lu}]/u.test(bare)) { strong++; continue; }
     if (CONNECTORS.has(fold(bare)) || /^[a-z]\.?$/.test(bare)) continue;
     if (trusted && /^[\p{Ll}]/u.test(bare)) { strong++; continue; }
@@ -267,17 +292,30 @@ function isNameShaped(seg, { allowSingle = false, trusted = false } = {}) {
 // even on the permissive single-token acceptance paths.
 function isJunkToken(seg) {
   const t = fold(clean(seg));
-  return STOP_WORDS.has(t) || INSTRUMENT_WORDS.has(t) || CREDIT_ROLES.has(t)
+  return STOP_WORDS.has(t) || LONE_FORMAT.has(t) || INSTRUMENT_WORDS.has(t) || CREDIT_ROLES.has(t)
     || Object.prototype.hasOwnProperty.call(INSTRUMENT_ABBREV, t);
 }
 
-const NAME_LIST_SEP = /\s*(?:[,;・]|\/|\||\s[&+x×]\s|\s(?:und|and|feat\.?|featuring|meets|vs\.?|w\/)\s)\s*/i;
-const CAP_NAME = String.raw`[\p{Lu}][\p{L}'-]+(?:\s+(?:van|von|de|der|den|del|da|di|la|le|el|dos|du)\s+[\p{Lu}][\p{L}'-]+|\s+[\p{Lu}][\p{L}'.-]+){0,3}`;
+function isComposerList(line) {
+  const m = line.match(/^(?:music|musik|works by|werke von|werke|works|programme?|programm|kompositionen|compositions)\s*:?\s+(.+)$/i);
+  if (!m) return false;
+  const names = m[1].split(/\s*,\s*|\s+(?:and|und|&)\s+/).filter(Boolean);
+  return names.length >= 2 && names.every(n => !/\s/.test(n));
+}
+
+const NAME_LIST_SEP = /\s*(?:[,;・]|\/|\||\s[&+x×]\s(?!(?:her|his|their|the|friends|sein|seine|ihr|ihre)\b)|\s(?:(?:und|and)(?!\s+(?:her|his|their|the|friends|seine?|ihre?)\b)|feat\.?|featuring|meets|vs\.?|w\/)\s)\s*/i;
+const CAP_NAME = String.raw`[\p{Lu}][\p{L}'-]+(?:\s+(?:van|von|de|der|den|del|da|di|la|le|el|dos|du)\s+[\p{Lu}][\p{L}'-]+|\s+(?:[\p{Lu}]\.(?=\s)|[\p{Lu}][\p{L}'-]+)){0,3}`;
 
 // ── Main extraction ────────────────────────────────────────────────────────
 
 function extractEvent(infoText) {
-  const rawLines = infoText.split('\n').map(l => l.replace(/\s+/g, ' ').trim());
+  const setLines = new Set();
+  const rawLines = infoText.split('\n').map((l, i) => {
+    const line = l.replace(/\s+/g, ' ').trim();
+    if (!SET_PREFIX.test(line)) return line;
+    setLines.add(i);
+    return stripQuotedTitle(line.replace(SET_PREFIX, ''));
+  });
   const artists = new Map();
 
   // Declared non-acts: the text itself sometimes states that a name is a
@@ -290,16 +328,16 @@ function extractEvent(infoText) {
     for (const m of infoText.matchAll(DECL)) declaredNonActs.add(fold(clean(m[1])));
   }
 
-  const addArtist = (name, { instruments = [], genres = [], confidence = 0.5, source = '', isGroup = false } = {}) => {
+  const addArtist = (name, { instruments = [], genres = [], confidence = 0.5, source = '', isGroup = false, keepFormat = false } = {}) => {
     let n = clean(stripAsideParens(name));
-    n = n.replace(/\s+(?:live|solo)$/i, '');
+    n = n.replace(/\s+(?:live|solo)$/i, '').replace(/\s+(?:aka|a\.k\.a\.)\s+.*$/i, '').replace(TRAILING_COUNTRY, '');
     // "IGNAZ SCHICK QUARTETT" → "IGNAZ SCHICK": drop ensemble-format suffixes
     // when a personal name (2+ words) remains.
     const fmt = n.match(/^(.{4,})\s+(quartett?e?|quintett?e?|trio|sextett?|septett?|octett?|ensemble|orchestra|orchester|group|collective|bigband)\.?$/iu);
-    if (fmt && fmt[1].trim().split(/\s+/).length >= 2) n = fmt[1].trim();
+    if (!keepFormat && !artists.has(fold(n)) && fmt && fmt[1].trim().split(/\s+/).length >= 2) n = fmt[1].trim();
     if (!n || n.length < 2 || !/\p{L}{2}/u.test(n)) return null;
-    if (STOP_WORDS.has(fold(n))) return null;
-    if (declaredNonActs.has(fold(n))) return null;
+    if (STOP_WORDS.has(fold(n)) || LONE_FORMAT.has(fold(n))) return null;
+    if (declaredNonActs.has(fold(n)) || seriesTitles.has(fold(n))) return null;
     const key = fold(n);
     if (!artists.has(key)) artists.set(key, { name: n, instruments: new Set(), genres: new Set(), confidence, sources: new Set(), isGroup });
     const a = artists.get(key);
@@ -311,19 +349,32 @@ function extractEvent(infoText) {
   };
 
   const parseCreditSlot = (slot) => {
-    const toks = slot.split(SLOT_SEP).map(clean).filter(Boolean);
+    const toks = stripAsideParens(slot).split(SLOT_SEP).map(clean).filter(Boolean);
     if (!toks.length) return null;
     const credit = toks.filter(isCreditish);
     if (credit.length < Math.max(1, Math.ceil(toks.length / 2))) return null;
     return {
-      instruments: toks.filter(isInstrumentish).map(normInstrument),
+      instruments: slotInstruments(toks.filter(isInstrumentish)),
       genres: toks.filter(t => !isInstrumentish(t) && isGenreish(t)).map(t => fold(clean(t))),
     };
   };
 
+  // Slot of a line vouched for by its neighbours: keep the words as written.
+  const unknownSlot = (raw) => {
+    const toks = stripAsideParens(raw).split(SLOT_SEP).map(clean).filter(Boolean);
+    if (!toks.length || toks.length > 6 || toks.some(t => t.split(/\s+/).length > 4 || /\d|["!?]/.test(t))) return null;
+    if (toks.every(t => new RegExp(`^${COUNTRY}$`).test(t))) return null;
+    return { instruments: slotInstruments(toks), genres: [] };
+  };
+
+  // "Hatipoglu X Sarigol Duo" / "Duo Bilat/Kouate": the format word belongs to
+  // the pair, not to one of the names.
+  const stripDuoWord = n => n.replace(/^(?:duo|trio)\s+(?=\S)|(?<=\S)\s+(?:duo|trio)$/i, '');
+
   const addCredited = (lhs, slot, source) => {
     const cleanedLhs = stripAsideParens(lhs);
-    const names = cleanedLhs.split(NAME_LIST_SEP).map(clean).filter(Boolean);
+    let names = cleanedLhs.split(NAME_LIST_SEP).map(clean).filter(Boolean);
+    if (names.length > 1) names = names.map(stripDuoWord);
     const valid = names.filter(n => isNameShaped(n, { allowSingle: true, trusted: true }));
     if (!valid.length || valid.length !== names.length) return false;
     if (valid.length > 1 && slot.instruments.length === valid.length && !slot.genres.length) {
@@ -341,6 +392,9 @@ function extractEvent(infoText) {
 
     // A0: "role: Name" — "sopran: Kornelia Bruggmann", "Leitung: N.N."
     let m = line.match(/^([\p{L}]+)\s*:\s*(.{2,60})$/u);
+    // "Music: Britten, Penderecki, Saariaho" lists the composers of the
+    // programme by surname; they do not perform.
+    if (m && isComposerList(line)) return;
     if (m && ROLE_PREFIX[fold(m[1])] !== undefined) {
       const names = m[2].split(NAME_LIST_SEP).map(clean).filter(Boolean);
       if (names.every(n => isNameShaped(n, { allowSingle: true, trusted: true }))) {
@@ -371,7 +425,7 @@ function extractEvent(infoText) {
 
     // A1: "LHS – RHS" or "LHS: RHS"
     m = line.match(/^(.{2,60}?)\s*(?:\s[-–—]\s?|[-–—]\s|:\s)\s*(.{2,90})$/);
-    if (m) {
+    if (m && !/[([][^)\]]*$/.test(m[1])) {   // the dash sits inside "Name (a - b)"
       const slot = parseCreditSlot(m[2]);
       if (slot && addCredited(m[1], slot, 'credit')) { creditLineIdx.add(idx); return; }
     }
@@ -386,21 +440,99 @@ function extractEvent(infoText) {
     // A3: several "Name (instr)" groups inline. Only when the name sits at the
     // start of the line or right after a list separator — otherwise a title in
     // "Kristi G - Community Canvas (installation)" would be mistaken for the act.
+    const inline = [];
     for (const pm of line.matchAll(new RegExp(String.raw`(${CAP_NAME})\s*[([]([^)\]]{2,60})[)\]]`, 'gu'))) {
       const before = line.slice(0, pm.index).replace(/\s+$/, '');
-      if (before && !/[,;/&+]$/.test(before)) continue;   // mid-line (e.g. after "Name - ") → skip
-      const slot = parseCreditSlot(pm[2]);
-      if (slot && isNameShaped(pm[1], { allowSingle: true })) {
-        addArtist(pm[1], { instruments: slot.instruments, genres: slot.genres, confidence: 0.95, source: 'credit-inline' });
+      if (before && !/(?:[,;/&+]|\s(?:and|und|with|mit))$/i.test(before)) continue;   // mid-line (e.g. after "Name - ") → skip
+      if (isNameShaped(pm[1], { allowSingle: true })) inline.push({ name: pm[1], raw: pm[2], slot: parseCreditSlot(pm[2]) });
+    }
+    // One recognised credit on the line vouches for its neighbours.
+    if (inline.some(x => x.slot)) {
+      for (const x of inline) {
+        const slot = x.slot || unknownSlot(x.raw);
+        if (!slot) continue;
+        addArtist(x.name, { instruments: slot.instruments, genres: slot.genres, confidence: x.slot ? 0.95 : 0.8, source: 'credit-inline' });
         creditLineIdx.add(idx);
       }
     }
   });
 
-  // ── Act headers: short non-prose line directly above credit lines → group/act ──
+  // ── Pass A2: line-up neighbours ──
+  // No instrument list is ever complete ("sirens", "dan bau", "naphantasto").
+  // A line written like the credit lines around it is a credit line too, so a
+  // recognised neighbour in the same block vouches for it.
+  const shapeOf = (line) => {
+    let m = line.match(/^([^([]{2,60}?)\s*[([]([^)\]]{2,90})[)\]]\s*$/);
+    if (m) return { kind: 'paren', lhs: m[1], rhs: m[2] };
+    m = line.match(/^(.{2,60}?)\s*(?:\s[-–—]\s?|[-–—]\s|:\s)\s*(.{2,90})$/);
+    return m && !/[([][^)\]]*$/.test(m[1]) ? { kind: 'sep', lhs: m[1], rhs: m[2] } : null;
+  };
+  for (let start = 0; start < rawLines.length; start++) {
+    if (!rawLines[start]) continue;
+    let end = start;
+    while (end + 1 < rawLines.length && rawLines[end + 1]) end++;
+    const block = [];
+    for (let i = start; i <= end; i++) block.push({ i, shape: shapeOf(rawLines[i]) });
+    const known = new Set(block.filter(x => x.shape && creditLineIdx.has(x.i)).map(x => x.shape.kind));
+    // A whole block with one repeated "Name (same words)" slot vouches for itself.
+    const parens = block.filter(x => x.shape && x.shape.kind === 'paren');
+    if (parens.length >= 3 && parens.length === block.length && new Set(parens.map(x => fold(x.shape.rhs))).size === 1) known.add('paren');
+    for (const { i, shape } of block) {
+      const line = rawLines[i];
+      if (!shape || creditLineIdx.has(i) || !known.has(shape.kind)) continue;
+      if (isUrlLine(line) || isDateTimeLine(line) || isLogisticsLine(line) || isComposerList(line)) continue;
+      const slot = unknownSlot(shape.rhs);
+      if (slot && addCredited(shape.lhs, slot, 'credit-neighbour')) creditLineIdx.add(i);
+    }
+    start = end;
+  }
+
+  // "The Field Recording Duo (JDZazie & Peter Cusack)": members in brackets.
   rawLines.forEach((line, idx) => {
     if (!line || creditLineIdx.has(idx) || isUrlLine(line) || isDateTimeLine(line) || isLogisticsLine(line)) return;
-    if (line.split(/\s+/).length > 6 || /[.!?]$/.test(line)) return;
+    const m = line.match(/^[^([]{2,60}\(([^)]{5,90})\)$/);
+    if (!m) return;
+    const names = m[1].split(NAME_LIST_SEP).map(clean).filter(Boolean);
+    if (names.length < 2 || !names.some(n => /\s/.test(n))) return;
+    if (!names.every(n => isNameShaped(n, { allowSingle: true }) && !isCreditish(n) && !new RegExp(`^${COUNTRY}$`).test(n))) return;
+    names.forEach(n => addArtist(n, { confidence: 0.8, source: 'members' }));
+  });
+
+  // Plain rosters: three or more lines in a row that are nothing but full names.
+  for (let start = 0; start < rawLines.length; start++) {
+    if (!rawLines[start]) continue;
+    let end = start;
+    while (end + 1 < rawLines.length && rawLines[end + 1]) end++;
+    const names = rawLines.slice(start, end + 1).map(l => clean(l.replace(/\s*\([^)]*\)\s*$/, '')));
+    if (names.length >= 3 && names.every((n, k) => !creditLineIdx.has(start + k) && !n.includes(':') && n !== n.toUpperCase() && isNameShaped(n))) {
+      names.forEach((n, k) => { addArtist(n, { confidence: 0.75, source: 'roster' }); creditLineIdx.add(start + k); });
+    }
+    start = end;
+  }
+
+  // "DJ Coco Batata" on a line of its own.
+  rawLines.forEach(line => {
+    const m = line.match(/^(DJ\s+[\p{Lu}][\p{L}\p{N}.'-]*(?:\s+[\p{Lu}][\p{L}\p{N}.'-]*){0,3})$/u);
+    if (m) addArtist(m[1], { confidence: 0.8, source: 'dj' });
+  });
+
+  // Is any part of a joined headline ("HYONJOENG PARK & JOEL GRIP") a credited
+  // performer? If not, "LIP AND OUT" is one band name and must not be split.
+  const splitHeader = (name) => {
+    const segs = name.split(NAME_LIST_SEP).map(clean).filter(Boolean);
+    if (segs.length < 2 || !/^[^,;/|]+$/.test(name)) return segs.map(x => segs.length > 1 ? stripDuoWord(x) : x);
+    if (artists.has(fold(clean(name)))) return [clean(name)];
+    const credited = [...artists.keys()];
+    const hit = segs.some(x => { const f = fold(stripDuoWord(x)); return credited.some(k => k === f || k.endsWith(' ' + f)); });
+    return hit ? segs.map(stripDuoWord) : [clean(name)];
+  };
+
+  // ── Act headers: short non-prose line directly above credit lines → group/act ──
+  rawLines.forEach((rawLine, idx) => {
+    let line = rawLine;
+    if (!line || creditLineIdx.has(idx) || isUrlLine(line) || isDateTimeLine(line) || isLogisticsLine(line)) return;
+    line = line.replace(/\s+\+$/, '').replace(/\s+[-–—]\s+live(?:\s+recording)?$/i, '').replace(/^\d+\s*x\s+/i, '');
+    if (line.split(/\s+/).length > 6 || /[.!?]$/.test(line) || /^\(.*\)$/.test(line)) return;
     if (/\s[-–—]\s?/.test(line)) return;   // credit-shaped line whose slot failed to parse — not a band name
     {
       const ws = line.split(/\s+/);
@@ -420,17 +552,29 @@ function extractEvent(infoText) {
     }
     if (!credits) return;
     let name = clean(stripAsideParens(line.replace(/^(set|part|teil)\s*\d+\s*[:.-]\s*/i, '')));
+    name = name.replace(TRAILING_COUNTRY, '');
+    const numbered = name.match(/^(\D{3,}?)\s\d{1,2}$/);        // "FAUSTROLL 4"
+    if (numbered && isNameShaped(numbered[1], { allowSingle: true })) {
+      addArtist(name, { confidence: 0.8, source: 'act-header', isGroup: true });
+      return;
+    }
     if (!name || /\d/.test(name)) return;
+    if (/^\S+\s+(?:ensemble|trio|quartett?|quintett?|orchestra|orchester)$/iu.test(name)) {   // "μ ensemble"
+      addArtist(name, { confidence: 0.8, source: 'act-header', isGroup: true, keepFormat: true });
+      return;
+    }
     const ch = name.match(/^([^:]{2,50}):\s+.+$/);           // "ULI JENNESSEN: IN THE MAIN" → LHS
     if (ch && isNameShaped(ch[1], { allowSingle: true })) name = clean(ch[1]);
-    const segs = name.split(NAME_LIST_SEP).map(clean).filter(x => x && /\p{L}{2}/u.test(x) && !STOP_WORDS.has(fold(x)));
+    const segs = splitHeader(name).filter(x => x && /\p{L}{2}/u.test(x) && !STOP_WORDS.has(fold(x)));
     if (!segs.length) return;
     for (const seg of segs) {
       if (isJunkToken(seg) || seg.split(/\s+/).length > 5) continue;
       // An act/band header is a proper name: capitalized or ALL-CAPS. A line of
       // lowercase common nouns ("flea market table") is a programme item, not an act.
       if (!isNameShaped(seg, { allowSingle: true })) continue;
-      addArtist(seg, { confidence: 0.8, source: 'act-header', isGroup: seg.split(/\s+/).length === 1 || seg === seg.toUpperCase() });
+      // Keep "Bunte Luft Trio" whole unless the rest is one of its players.
+      const bare = fold(seg).replace(/\s+\S+$/, '');
+      addArtist(seg, { confidence: 0.8, source: 'act-header', keepFormat: ![...artists.keys()].some(k => k === bare || k.endsWith(' ' + bare)), isGroup: seg.split(/\s+/).length === 1 || seg === seg.toUpperCase() });
     }
   });
 
@@ -439,6 +583,8 @@ function extractEvent(infoText) {
 
   for (const m of prose.matchAll(new RegExp(String.raw`\b([\p{L}]+)\s+(${CAP_NAME})`, 'gu'))) {
     const role = fold(m[1]);
+    const lead = prose.slice(Math.max(0, m.index - 40), m.index);
+    if (/\b(?:inspired by|influenced by|based on|works? by|works? of|music (?:by|of)|homage to|tribute to|inspiriert von|werken? von|musik von|nach)\s+(?:the\s+|dem\s+|der\s+)?(?:[\p{L}-]+\s+)?$/iu.test(lead)) continue;
     if (ROLE_TO_INSTRUMENT[role]) addArtist(m[2], { instruments: [ROLE_TO_INSTRUMENT[role]], confidence: 0.85, source: 'role-prose' });
     else if (ARTIST_CUES.includes(role)) addArtist(m[2], { confidence: 0.75, source: 'cue-prose' });
   }
@@ -481,7 +627,7 @@ function extractEvent(infoText) {
     headIdxs.push(i);
   }
   rawLines.forEach((l, i) => {
-    if (/^(set|part|teil)\s*\d+\s*[:.-]/i.test(l) && !headIdxs.includes(i)) headIdxs.push(i);
+    if (setLines.has(i) && l && !creditLineIdx.has(i) && !headIdxs.includes(i)) headIdxs.push(i);
     // slash/list rosters anywhere: ≥2 segments, each short & capitalized-ish
     if (!headIdxs.includes(i) && !creditLineIdx.has(i) && l && l.length <= 70 && /[/&+]|,/.test(l)) {
       const segs = l.split(NAME_LIST_SEP).map(clean).filter(Boolean);
@@ -490,8 +636,8 @@ function extractEvent(infoText) {
   });
 
   for (const i of headIdxs) {
-    let line = rawLines[i].replace(/^(set|part|teil)\s*\d+\s*[:.-]\s*/i, '');
-    line = stripAsideParens(line);
+    if (/^\(.*\)$/.test(rawLines[i]) || /^".*"$/.test(rawLines[i]) || isComposerList(rawLines[i])) continue;   // subtitle, work title, composers
+    let line = stripAsideParens(rawLines[i]).replace(TRAILING_COUNTRY, '').replace(/\s+\+\s+(?:special\s+)?guests?$/i, '');
     if (!line) continue;
     const f = ' ' + fold(line) + ' ';
     if (NON_ACT_MARKERS.some(mk => f.includes(mk))) continue;
@@ -533,7 +679,7 @@ function extractEvent(infoText) {
     }
 
     const listLine = /^[\p{Lu}\s–—-]+$/u.test(line) ? line.replace(/\s*[–—]\s*/g, ' / ') : line;
-    const segs = listLine.split(NAME_LIST_SEP).map(clean).filter(x => x && /\p{L}{2}/u.test(x));
+    const segs = splitHeader(listLine).filter(x => x && /\p{L}{2}/u.test(x));
     if (!segs.length) continue;
 
     // smashed-surname alias: "SALVOJOWETTBANNERBRYANT" — skip if concatenation of anchors
@@ -612,6 +758,32 @@ function extractEventArtists(infoText) {
   return result;
 }
 
+// A first line shared by listings whose line-ups have nobody in common names a
+// series ("Experimontag"), not a band: a band's line-up overlaps with itself.
+// Call with every listing on the page.
+function learnSeriesTitles(infoTexts) {
+  const seen = new Map();
+  for (const text of infoTexts) {
+    const lines = String(text || '').split('\n').map(l => clean(l)).filter(Boolean);
+    if (lines.length < 2) continue;
+    const title = fold(lines[0]);
+    const names = extractEventArtists(text).artists
+      .filter(a => a.sources.some(s => s.startsWith('credit'))).map(a => fold(a.name));
+    if (!names.length || names.some(n => n === title)) continue;
+    if (!seen.has(title)) seen.set(title, []);
+    seen.get(title).push(new Set(names));
+  }
+  let added = false;
+  for (const [title, lineups] of seen) {
+    if (lineups.length < 2 || seriesTitles.has(title)) continue;
+    const disjoint = lineups.every((a, i) => lineups.every((b, j) => i === j || ![...a].some(n => b.has(n))));
+    if (disjoint) { seriesTitles.add(title); added = true; }
+  }
+  if (added) memo.clear();
+}
+
+root.learnSeriesTitles = learnSeriesTitles;
+root.isSeriesTitle = name => seriesTitles.has(fold(clean(String(name))));
 root.extractEventArtists = extractEventArtists;
 root.fixMojibake = fixMojibake;
 root.EXTRACTOR_GENRES = GENRES;

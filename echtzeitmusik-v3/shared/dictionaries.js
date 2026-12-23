@@ -175,6 +175,9 @@ const EXTRA_KW_SET = new Set([
 
 // ── Instrument abbreviation → canonical name ────────────────────────────────
 const INSTRUMENT_ABBREV = {
+  // German names, so one instrument is one entry
+  'kontrabass': 'double bass', 'altsaxophon': 'alto saxophone', 'tenorsaxophon': 'tenor saxophone', 'sopransaxophon': 'soprano saxophone', 'baritonsaxophon': 'baritone saxophone', 'altsaxophone': 'alto saxophone', 'tenorsaxophone': 'tenor saxophone', 'tenor sax': 'tenor saxophone', 'alto sax': 'alto saxophone', 'soprano sax': 'soprano saxophone', 'baritone sax': 'baritone saxophone', 'saxophon': 'saxophone', 'schlagzeug': 'drums', 'gitarre': 'guitar', 'stimme': 'voice', 'gesang': 'voice', 'geige': 'violin', 'bratsche': 'viola', 'flöte': 'flute', 'klarinette': 'clarinet', 'bassklarinette': 'bass clarinet', 'trompete': 'trumpet', 'posaune': 'trombone', 'elektronik': 'electronics', 'perkussion': 'percussion', 'akkordeon': 'accordion',
+
   // Single letters
   'g': 'guitar', 'b': 'bass', 'p': 'piano', 'v': 'violin', 's': 'saxophone',
   // Guitar / bass / piano variants
@@ -182,7 +185,7 @@ const INSTRUMENT_ABBREV = {
   'e-g': 'electric guitar', 'e-g.': 'electric guitar', 'e-gtr': 'electric guitar', 'egtr': 'electric guitar', 'egtr.': 'electric guitar',
   'e-b': 'electric bass', 'e-b.': 'electric bass', 'e-bass': 'electric bass', 'ebs': 'electric bass',
   'e-p': 'electric piano', 'e-p.': 'electric piano', 'e-pno': 'electric piano',
-  'pno': 'piano', 'pno.': 'piano', 'kl': 'klavier', 'kl.': 'klavier', 'klav': 'klavier',
+  'pno': 'piano', 'pno.': 'piano', 'kl': 'piano', 'kl.': 'piano', 'klav': 'piano',
   // Strings
   'vn': 'violin', 'vln': 'violin', 'vln.': 'violin', 'vl': 'violin', 'vl.': 'violin',
   'vc': 'cello', 'vc.': 'cello', 'vlc': 'cello', 'vlc.': 'cello',

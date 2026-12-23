@@ -8,12 +8,18 @@ document.addEventListener('DOMContentLoaded', () => {
   let loadedEvents = [];
   let notifMode = 'on';
   let justFollowed = false;
+  let likedSounds = [];
+  let artistMusic = {};        // pages found from the dashboard
+  let archive = [];
   const responseCache = {};
   function getCached(url) { const e = responseCache[url]; return e && (Date.now() - e.t < 3e5) ? e.d : null; }
   function setCache(url, d) { responseCache[url] = { d, t: Date.now() }; }
 
   async function initPopup() {
-    const result = await chrome.storage.local.get(['watchedArtists', 'notifMode']);
+    const result = await chrome.storage.local.get(['watchedArtists', 'notifMode', 'likedSounds', 'artistMusic']);
+    likedSounds = result.likedSounds || [];
+    artistMusic = result.artistMusic || {};
+    try { archive = await CatalogueDB.getAll(); } catch (e) { /* first run: nothing kept yet */ }
     watchedArtists = [...new Set((result.watchedArtists || []).map(n => normalizeArtistName(n)))];
 
     // One-time repair for a past bug that wrote the catalogue's lowercased
@@ -46,10 +52,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const bell = document.querySelector('[data-filter="notifications"]');
     if (!bell) return;
     if (notifMode === 'off') {
-      bell.textContent = '🔇';
       bell.classList.add('dimmed');
     } else {
-      bell.textContent = '🔔';
       bell.classList.remove('dimmed');
     }
   }
@@ -103,7 +107,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('open-analysis').addEventListener('click', e => {
     e.preventDefault();
-    chrome.tabs.create({ url: chrome.runtime.getURL('analysis/analysis.html') + '#today' });
+    chrome.tabs.create({ url: chrome.runtime.getURL('analysis/analysis.html') + '#foryou' });
   });
 
   document.getElementById('open-about').addEventListener('click', e => {
@@ -170,6 +174,8 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       const venueTd = tr3.querySelector('.name-box');
+      // "PANDA<br>platforma": without this textContent glues the words together
+      venueTd?.querySelectorAll('br').forEach(el => el.replaceWith(' '));
       let venueName = '';
       let venueHref = '';
       if (venueTd) {
@@ -211,9 +217,10 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       const freeEntry = detectFreeEntry(infoText);
-      events.push({ dateStr, dayOfWeek, time, address, venueName, venueHref, infoHTML, infoText, links, artistLinks, freeEntry });
+      events.push({ id: anchor.getAttribute('name'), dateStr, dayOfWeek, time, address, venueName, venueHref, infoHTML, infoText, links, artistLinks, freeEntry });
     }
 
+    learnSeriesTitles(events.map(ev => ev.infoText));
     return events;
   }
 
@@ -471,6 +478,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const now = new Date();
     let firstCurrent = null;
+    const enriched = events.map(Insights.enrich);
+    const reasonsFor = new Map(Insights.rankShows(enriched, {
+      followed: new Set(watchedArtists.map(Insights.artistKey)), liked: likedSounds, scene: Insights.buildScene(enriched, archive),
+    }).map(r => [r.ev.id, r.reasons]));
 
     let featuredEventAdded = false;
     events.forEach(ev => {
@@ -558,6 +569,14 @@ document.addEventListener('DOMContentLoaded', () => {
         if (diffMin > 30 && diffMin <= 120) div.classList.add('event-is-soon');
       }
 
+      const reasons = reasonsFor.get(ev.id) || [];
+      if (reasons.length) {
+        const why = document.createElement('div');
+        why.className = 'event-why';
+        why.textContent = reasons.map(r => r.text).join('. ');
+        what.appendChild(why);
+      }
+
       // ── RIGHT: programme note first, then artists + links at the bottom ──
       if (ev.infoHTML) {
         const note = document.createElement('div');
@@ -570,10 +589,10 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       // Identified artists with their listen/search links
-      if (artists.length > 0 && artists.length <= 10) {
+      if (artists.length > 0) {
         const artistRow = document.createElement('div');
         artistRow.className = 'event-artists';
-        artists.forEach(name => {
+        artists.forEach((name, i) => {
           const isWatched = watchedArtists.includes(normalizeArtistName(name));
           const tag = document.createElement('span');
           tag.className = 'artist-tag';
@@ -582,7 +601,9 @@ document.addEventListener('DOMContentLoaded', () => {
           nameSpan.className = isWatched ? 'artist-name followed' : 'artist-name';
           nameSpan.textContent = isWatched ? `✓ ${name}` : name;
           tag.appendChild(nameSpan);
-          const artistLinks = ev.artistLinks?.[name] || {};
+          const found = artistMusic[Insights.artistKey(name)];
+          const artistLinks = { ...(found?.status === 'found' ? found.links : {}) };
+          Object.entries(ev.artistLinks?.[name] || {}).forEach(([k, url]) => { if (url) artistLinks[k] = url; });
           tag.appendChild(createMusicSearchLinks(name, artistLinks));
           const btn = document.createElement('span');
           btn.className = 'follow-btn' + (isWatched ? ' followed' : '');
@@ -592,8 +613,22 @@ document.addEventListener('DOMContentLoaded', () => {
             toggleWatchArtist(name, btn, nameSpan);
           });
           tag.appendChild(btn);
+          // Long line-ups start folded, but never hide someone who is followed.
+          if (i >= MAX_ARTISTS_SHOWN && !isWatched) tag.hidden = true;
           artistRow.appendChild(tag);
         });
+        const folded = artistRow.querySelectorAll('.artist-tag[hidden]');
+        if (folded.length) {
+          const more = document.createElement('span');
+          more.className = 'follow-btn';
+          more.textContent = `+ ${folded.length} more`;
+          more.addEventListener('click', (e) => {
+            e.stopPropagation();
+            folded.forEach(el => { el.hidden = false; });
+            more.remove();
+          });
+          artistRow.appendChild(more);
+        }
         what.appendChild(artistRow);
       }
 
@@ -607,7 +642,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const calLink = document.createElement('a');
       calLink.href = '#';
       calLink.className = 'calendar-link';
-      calLink.textContent = '📅 Calendar';
+      calLink.textContent = 'Add to calendar';
       calLink.addEventListener('click', e => {
         e.preventDefault();
         downloadICS(ev);
@@ -619,7 +654,7 @@ document.addEventListener('DOMContentLoaded', () => {
       ssBtn.href = '#';
       ssBtn.className = 'screenshot-btn';
       ssBtn.title = 'Download event card as image';
-      ssBtn.textContent = '\u2913 Card';
+      ssBtn.textContent = 'Save as image';
       ssBtn.addEventListener('click', e => {
         e.preventDefault();
         e.stopPropagation();
@@ -700,9 +735,10 @@ document.addEventListener('DOMContentLoaded', () => {
     return (now.getTime() - evStart.getTime()) > 2 * 60 * 60 * 1000;
   }
 
+  const MAX_ARTISTS_SHOWN = 8;
   function extractArtistsBasic(infoText) {
     // Structure-first engine (shared/extractor.js) — already validated names
-    return extractEventArtists(infoText).artists.map(a => a.name).slice(0, 8);
+    return extractEventArtists(infoText).artists.map(a => a.name);
   }
 
   async function toggleWatchArtist(name, btn, nameSpan) {
@@ -713,7 +749,7 @@ document.addEventListener('DOMContentLoaded', () => {
       btn.textContent = 'Following';
       btn.classList.add('followed');
       if (nameSpan) { nameSpan.textContent = `✓ ${name}`; nameSpan.classList.add('followed'); }
-      showPopupToast(`✓ Following ${name}`);
+      showPopupToast(`Following ${name}`);
       justFollowed = true;
       setTimeout(() => justFollowed = false, 15000);
       const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
@@ -722,7 +758,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const response = await chrome.runtime.sendMessage({ action: 'artistFollowed', name });
         if (response?.ok) {
           if (response.upcoming > 0) {
-            showPopupToast(`🔔 ${response.artistName}: ${response.eventInfo} (in ${response.label})`);
+            showPopupToast(`${response.artistName}: ${response.eventInfo} (in ${response.label})`);
             if (tabId) {
               chrome.scripting.executeScript({
                 target: { tabId },
@@ -731,13 +767,13 @@ document.addEventListener('DOMContentLoaded', () => {
               }).catch(() => {});
             }
           } else {
-            showPopupToast(`ℹ No upcoming events found for ${name}`);
+            showPopupToast(`No upcoming events found for ${name}`);
           }
         } else {
-          showPopupToast(`⚠ Could not check events: ${response?.error || 'unknown error'}`);
+          showPopupToast(`Could not check events: ${response?.error || 'unknown error'}`);
         }
       } catch (e) {
-        showPopupToast(`⚠ Failed to check events: ${e.message || e}`);
+        showPopupToast(`Failed to check events: ${e.message || e}`);
       }
     } else {
       watchedArtists.splice(idx, 1);
@@ -802,7 +838,7 @@ color:#e0e0e0;max-width:380px;box-shadow:0 4px 16px rgba(0,0,0,0.4);display:flex
 
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg.action === 'showToast' && !justFollowed) {
-      showPopupToast(`🔔 ${msg.artistName} — ${msg.eventInfo}`);
+      showPopupToast(`${msg.artistName} — ${msg.eventInfo}`);
     }
   });
 
@@ -816,7 +852,7 @@ color:#e0e0e0;max-width:380px;box-shadow:0 4px 16px rgba(0,0,0,0.4);display:flex
     pauseRow.className = 'notif-pause-row';
     const pauseBtn = document.createElement('button');
     pauseBtn.className = 'notif-pause-btn';
-    pauseBtn.textContent = '🔇 Pause notifications';
+    pauseBtn.textContent = 'Pause reminders';
     pauseBtn.addEventListener('click', () => {
       notifMode = 'off';
       chrome.storage.local.set({ notifMode: 'off' });

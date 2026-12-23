@@ -190,8 +190,8 @@ const CatalogueDB = (() => {
       });
       if (match) {
         artist = match;
-        artist.normalizedKey = key;
         await deleteArtist(match.normalizedKey);
+        artist.normalizedKey = key;
       } else {
         artist = createEmptyArtist(key, data.name);
         artist.firstSeen = data.date;
@@ -460,100 +460,188 @@ function normalizeForDedup(name) {
   }
 
   // Remove duplicate events and merge duplicate venues across all artists
-  async function dedupEvents() {
+  const venueKey = name => fixVenueSpacing(name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  // Venue counts always follow from the shows that are kept.
+  function venuesOf(events, old) {
+    const venues = new Map();
+    for (const ev of events) {
+      const key = venueKey(ev.venue);
+      if (!key) continue;
+      if (!venues.has(key)) venues.set(key, { name: ev.venue, city: (old || []).find(v => venueKey(v.name) === key)?.city || '', count: 0, firstSeen: ev.date || '', lastSeen: ev.date || '' });
+      const v = venues.get(key);
+      v.count++;
+      if (ev.date && (!v.firstSeen || ev.date < v.firstSeen)) v.firstSeen = ev.date;
+      if (ev.date && ev.date > v.lastSeen) v.lastSeen = ev.date;
+    }
+    return [...venues.values()];
+  }
+
+  // One show per date, venue and time. Older versions saved some venues glued or
+  // split ("PANDAplatforma", "Schnei derei"); the calendar's own spelling wins,
+  // and for a venue it no longer lists the most common one does.
+  async function dedupEvents(knownVenues = []) {
     await init();
     const all = await getAll();
+    const spellings = new Map();
+    for (const artist of all) {
+      for (const ev of artist.events || []) {
+        const key = venueKey(ev.venue);
+        if (!spellings.has(key)) spellings.set(key, new Map());
+        spellings.get(key).set(ev.venue, (spellings.get(key).get(ev.venue) || 0) + 1);
+      }
+    }
+    const best = new Map([...spellings].map(([key, m]) => [key, [...m].sort((a, b) => b[1] - a[1])[0][0]]));
+    knownVenues.forEach(name => best.set(venueKey(name), name));
+
     let totalRemoved = 0;
     for (const artist of all) {
-      let changed = false;
-
-      // Dedup events
-      if (artist.events && artist.events.length >= 2) {
-        const seen = new Map();
-        const deduped = [];
-        for (const ev of artist.events) {
-          const venue = fixVenueSpacing(ev.venue || '');
-          const time = (ev.time || '').replace(/[^\d.:]/g, '').trim();
-          // Aggressive norm: lowercase, strip all non-alphanumeric for comparison
-          const norm = `${ev.date}|${venue.toLowerCase().replace(/[^a-z0-9]/g, '')}|${time}`;
-          const canonical = `${ev.date}|${venue}|${time}`;
-          if (!seen.has(norm)) {
-            seen.set(norm, canonical);
-            deduped.push({ ...ev, venue });
-          } else {
-            totalRemoved++;
-            changed = true;
-          }
-        }
-        if (changed) artist.events = deduped;
+      const events = new Map();
+      for (const ev of artist.events || []) {
+        const key = `${ev.date}|${venueKey(ev.venue)}|${(ev.time || '').replace(/[^\d.:]/g, '')}`;
+        if (events.has(key)) totalRemoved++;
+        else events.set(key, { ...ev, venue: best.get(venueKey(ev.venue)) || ev.venue || '' });
       }
-
-      // Merge duplicate venues (same normalized name → combine counts)
-      if (artist.venues && artist.venues.length >= 2) {
-        const venueMap = new Map();
-        for (const v of artist.venues) {
-          const norm = fixVenueSpacing(v.name || '');
-          const key = norm.toLowerCase().replace(/[^a-z0-9]/g, '');
-          if (venueMap.has(key)) {
-            const existing = venueMap.get(key);
-            existing.count = (existing.count || 0) + (v.count || 0);
-            if (v.firstSeen && (!existing.firstSeen || v.firstSeen < existing.firstSeen)) existing.firstSeen = v.firstSeen;
-            if (v.lastSeen && (!existing.lastSeen || v.lastSeen > existing.lastSeen)) existing.lastSeen = v.lastSeen;
-            changed = true;
-          } else {
-            venueMap.set(key, { ...v, name: norm });
-          }
-        }
-        if (changed) artist.venues = [...venueMap.values()];
-      }
-
-      if (changed) await putArtist(artist);
+      if (!events.size) continue;
+      const kept = [...events.values()], venues = venuesOf(kept, artist.venues);
+      if (JSON.stringify([kept, venues]) === JSON.stringify([artist.events, artist.venues])) continue;
+      artist.events = kept;
+      artist.venues = venues;
+      await putArtist(artist);
     }
     return totalRemoved;
   }
 
-  async function rebuildCounts() {
-    await init();
-    const all = await getAll();
-    let changed = 0;
-    for (const artist of all) {
-      let dirty = false;
-
-      // Rebuild venue counts from stored events
-      if (artist.events && artist.events.length > 0) {
-        const venueCounts = new Map();
-        for (const ev of artist.events) {
-          const vname = ev.venue || '';
-          if (!vname) continue;
-          const key = vname.toLowerCase().replace(/[^a-z0-9]/g, '');
-          if (venueCounts.has(key)) {
-            const entry = venueCounts.get(key);
-            entry.count++;
-            if (ev.date && (!entry.lastSeen || ev.date > entry.lastSeen)) entry.lastSeen = ev.date;
-            if (ev.date && (!entry.firstSeen || ev.date < entry.firstSeen)) entry.firstSeen = ev.date;
-          } else {
-            venueCounts.set(key, { name: vname, count: 1, firstSeen: ev.date || '', lastSeen: ev.date || '' });
-          }
-        }
-        const newVenues = [...venueCounts.values()];
-        if (JSON.stringify(newVenues) !== JSON.stringify(artist.venues || [])) {
-          artist.venues = newVenues;
-          dirty = true;
-        }
-      }
-
-      // Reset collaborators — they'll rebuild on next collectAllArtists call
-      if (artist.collaborators && artist.collaborators.length > 0) {
-        artist.collaborators = [];
-        dirty = true;
-      }
-
-      if (dirty) {
-        await putArtist(artist);
-        changed++;
-      }
+  // Partner counts from before 3.0 were inflated. The names are right and may
+  // come from shows the site no longer lists, so they stay and count once.
+  async function resetPartnerCounts() {
+    for (const artist of await getAll()) {
+      if (!artist.collaborators?.length) continue;
+      artist.collaborators = artist.collaborators.map(c => (typeof c === 'string' ? c : { ...c, count: 1 }));
+      await putArtist(artist);
     }
-    return changed;
+  }
+
+  // Housekeeping before the archive is shown: duplicates, one-time migrations of
+  // older databases, and entries that were never artists.
+  async function maintain(knownVenues) {
+    await init();
+    await dedupEvents(knownVenues);
+    const preSyncInfo = await getSyncInfo();
+    if (!preSyncInfo?.countsRebuilt) {
+      await resetPartnerCounts();
+      await setSyncInfo({ ...preSyncInfo, countsRebuilt: true });
+    }
+    // Clean any self-collaborations from DB (case-insensitive match)
+    const allArtists = await getAll();
+    for (const a of allArtists) {
+      if (!a.collaborators || a.collaborators.length === 0) continue;
+      const before = a.collaborators.length;
+      a.collaborators = a.collaborators.filter(function(c) {
+        return typeof c === 'string' ? c.toLowerCase() !== a.name.toLowerCase() : c.name.toLowerCase() !== a.name.toLowerCase();
+      });
+      if (a.collaborators.length !== before) await putArtist(a);
+    }
+    // One-time migration: lowercase all normalizedKeys and merge case-variant duplicates
+    if (!preSyncInfo?.keysLowered) {
+      const allForMerge = await getAll();
+      const byNorm = new Map();
+      for (const a of allForMerge) {
+        const norm = a.name.toLowerCase();
+        if (!byNorm.has(norm)) byNorm.set(norm, []);
+        byNorm.get(norm).push(a);
+      }
+      for (const [norm, group] of byNorm) {
+        if (group.length < 2) {
+          // Single entry: just lowercase its key
+          const a = group[0];
+          const oldKey = a.normalizedKey || a.name;
+          const lowered = oldKey.toLowerCase();
+          if (lowered !== oldKey) {
+            a.normalizedKey = lowered;
+            await deleteArtist(oldKey);
+            await putArtist(a);
+          }
+          continue;
+        }
+        // Multiple entries: merge into the one with the best data
+        group.sort(function(x, y) { return (y.events?.length || 0) - (x.events?.length || 0); });
+        const keep = group[0];
+        const keepOldKey = keep.normalizedKey || keep.name;
+        keep.normalizedKey = norm;
+        for (let i = 1; i < group.length; i++) {
+          const mergeA = group[i];
+          if (mergeA.events) {
+            if (!keep.events) keep.events = [];
+            for (const ev of mergeA.events) {
+              const key = `${ev.date}|${ev.venue || ''}|${(ev.time || '').replace(/[^\d.:]/g, '')}`;
+              if (!keep.events.some(function(e) { return `${e.date}|${e.venue || ''}|${(e.time || '').replace(/[^\d.:]/g, '')}` === key; })) {
+                keep.events.push(ev);
+              }
+            }
+          }
+          if (mergeA.venues) {
+            if (!keep.venues) keep.venues = [];
+            for (const v of mergeA.venues) {
+              const key = v.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+              if (!keep.venues.some(function(w) { return w.name.toLowerCase().replace(/[^a-z0-9]/g, '') === key; })) {
+                keep.venues.push(v);
+              } else {
+                const existing = keep.venues.find(function(w) { return w.name.toLowerCase().replace(/[^a-z0-9]/g, '') === key; });
+                existing.count = (existing.count || 0) + (v.count || 0);
+              }
+            }
+          }
+          if (mergeA.collaborators) {
+            if (!keep.collaborators) keep.collaborators = [];
+            for (const c of mergeA.collaborators) {
+              if (!keep.collaborators.some(function(kc) { return (typeof kc === 'string' ? kc : kc.name).toLowerCase() === (typeof c === 'string' ? c : c.name).toLowerCase(); })) {
+                keep.collaborators.push(c);
+              }
+            }
+          }
+          if (mergeA.instruments) {
+            if (!keep.instruments) keep.instruments = [];
+            for (const inst of mergeA.instruments) {
+              if (!keep.instruments.some(function(ki) { return ki.name.toLowerCase() === inst.name.toLowerCase(); })) {
+                keep.instruments.push(inst);
+              }
+            }
+          }
+          if (mergeA.genres) {
+            if (!keep.genres) keep.genres = [];
+            for (const g of mergeA.genres) {
+              if (!keep.genres.includes(g)) keep.genres.push(g);
+            }
+          }
+          if (mergeA.links) {
+            if (!keep.links) keep.links = {};
+            for (const [platform, url] of Object.entries(mergeA.links)) {
+              if (!keep.links[platform]) keep.links[platform] = url;
+            }
+          }
+          await deleteArtist(mergeA.normalizedKey || mergeA.name);
+        }
+        await deleteArtist(keepOldKey);
+        await putArtist(keep);
+      }
+      await setSyncInfo({ ...preSyncInfo, keysLowered: true });
+    }
+    // Silently purge any non-artist entries (instruments, noise words, etc.)
+    const allRaw = await getAll();
+    const badKeys = allRaw.filter(a => looksLikeNonArtist(a.name) || isSeriesTitle(a.name)).map(a => a.normalizedKey);
+    for (const k of badKeys) await deleteArtist(k);
+    // Normalize any un-expanded instrument abbreviations in DB
+    for (const a of allRaw) {
+      if (badKeys.includes(a.normalizedKey)) continue;
+      if (!a.instruments || a.instruments.length === 0) continue;
+      let changed = false;
+      for (const inst of a.instruments) {
+        const expanded = expandSingleInstrument(inst.name);
+        if (expanded !== inst.name) { inst.name = expanded; changed = true; }
+      }
+      if (changed) await putArtist(a);
+    }
   }
 
   function createEmptyArtist(normalizedKey, displayName) {
@@ -597,7 +685,7 @@ function normalizeForDedup(name) {
     getByVenue,
     upsertFromEvent,
     dedupEvents,
-    rebuildCounts,
+    maintain,
     getSyncInfo,
     setSyncInfo,
     createEmptyArtist,

@@ -1,6 +1,8 @@
 importScripts('../shared/dictionaries.js', '../shared/extractor.js', '../shared/parser.js', '../shared/catalogue-db.js');
 
-const CALENDAR_URL = 'https://echtzeitmusik.de/index.php?page=calendar&filter=month';
+// The whole calendar, not filter=month: that one ends on the last day of the
+// month, so a show on the 1st could never get its 1-day reminder.
+const CALENDAR_URL = 'https://echtzeitmusik.de/index.php?page=calendar&filter=all';
 const THRESHOLDS = [
   { key: '1d', ms: 86400000 },
   { key: '5h', ms: 18000000 },
@@ -34,16 +36,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 });
 
+// Fetch and parse the calendar. Throws when the site answers with an error or a
+// page without a single listing (maintenance, changed markup): callers must not
+// mistake "could not read the calendar" for "every show was cancelled".
+async function fetchCalendarEvents(signal) {
+  const res = await fetch(CALENDAR_URL, signal ? { signal } : undefined);
+  if (!res.ok) throw new Error(`calendar answered ${res.status}`);
+  const html = fixMojibake(new TextDecoder('windows-1252').decode(await res.arrayBuffer()));
+  const events = parseEvents(html);
+  if (!events.length) throw new Error('calendar page has no listings');
+  learnSeriesTitles(events.map(ev => ev.infoText));
+  return events;
+}
+
 async function checkArtistNow(artistName) {
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 10000);
-    const res = await fetch(CALENDAR_URL, { signal: ctrl.signal });
-    clearTimeout(t);
-    const buf = await res.arrayBuffer();
-    const dec = new TextDecoder('windows-1252');
-    const html = fixMojibake(dec.decode(buf));
-    const events = parseEvents(html);
+    const events = await fetchCalendarEvents(ctrl.signal).finally(() => clearTimeout(t));
     const now = new Date();
 
     const upcoming = events
@@ -103,11 +113,7 @@ async function runCheckAllArtists() {
     await chrome.storage.local.get(['watchedArtists', 'notifMode', 'lastCatalogueRun']);
 
   try {
-    const res = await fetch(CALENDAR_URL);
-    const buf = await res.arrayBuffer();
-    const dec = new TextDecoder('windows-1252');
-    const html = fixMojibake(dec.decode(buf));
-    const events = parseEvents(html);
+    const events = await fetchCalendarEvents();
 
     // Collect into catalogue (archive) at most once per day — even if no artists followed
     if (Date.now() - lastCatalogueRun > CATALOGUE_INTERVAL_MS) {
@@ -133,8 +139,11 @@ async function runCheckAllArtists() {
           })
           .sort((a, b) => parseEventDateTime(a.dateStr, a.time) - parseEventDateTime(b.dateStr, b.time));
 
-        if (upcoming.length > 0) {
-          const ev = upcoming[0];
+        // The next show, plus any other inside the widest reminder window: two
+        // shows on one evening each need their own reminder.
+        const due = upcoming.filter((ev, i) => i === 0
+          || parseEventDateTime(ev.dateStr, ev.time) - now <= THRESHOLDS[0].ms);
+        for (const ev of due) {
           const eventDate = parseEventDateTime(ev.dateStr, ev.time);
           const notifId = buildNotifId(name, ev);
           await persistNotification(name, ev, eventDate, notifId);
@@ -159,11 +168,18 @@ function storageSet(obj) {
   return new Promise(resolve => chrome.storage.local.set(obj, resolve));
 }
 
+// Followed names are stored without accents; a reminder shows the listing's spelling.
+function listedName(ev, name) {
+  const want = foldDiacritics(name);
+  return extractEventArtists(ev.infoText).artists.find(a => foldDiacritics(a.name) === want)?.name || name;
+}
+
 function buildNotifId(artistName, ev) {
   return `ech-${artistName.replace(/[^a-zA-Z0-9]/g, '')}-${ev.id.replace(/[^a-zA-Z0-9]/g, '')}`;
 }
 
 async function persistNotification(artistName, ev, eventDate, notifId, opts = {}) {
+  artistName = listedName(ev, artistName);
   const { force = false, silent = false } = opts;
   const eventTs = eventDate.getTime();
   const info = `${ev.dayOfWeek} ${ev.displayDate || ev.dateStr} · ${ev.time} at ${ev.venueName}`;
@@ -198,6 +214,7 @@ async function persistNotification(artistName, ev, eventDate, notifId, opts = {}
 async function checkThresholds(notifId, artistName, ev, eventDate) {
   const leadMs = eventDate.getTime() - Date.now();
   if (leadMs <= 0) return;
+  artistName = listedName(ev, artistName);
 
   const result = await storageGet(['notifiedThresholds', 'notifMode']);
   if (result.notifMode === 'off') return;
@@ -228,7 +245,7 @@ async function checkThresholds(notifId, artistName, ev, eventDate) {
       title: artistName,
       // Report the real remaining time, not the band name: checks run on an
       // interval, so a "1h" band can be evaluated well inside the hour.
-      message: `${info} — starts in ${formatLead(leadMs)}`,
+      message: `${info} · starts in ${formatLead(leadMs)}`,
       priority: 2,
     };
     // Re-alert properly. chrome.notifications.update() rewrites an existing
@@ -266,6 +283,10 @@ async function detectCancellation(watchedArtists, currentEvents) {
     const previous = known[name] || [];
 
     for (const prev of previous) {
+      // A show that has started also leaves the upcoming list. Only a future
+      // listing that is gone from the page itself was cancelled.
+      const start = parseEventDateTime(prev.dateStr, prev.time);
+      if (!start || start <= now || currentEvents.some(ev => ev.id === prev.id)) continue;
       if (!current.some(c => c.id === prev.id)) {
         const cancelId = `${prev.id}-cancelled`;
         if (result.notifMode === 'off' || fired.has(cancelId)) continue;
@@ -274,7 +295,7 @@ async function detectCancellation(watchedArtists, currentEvents) {
         chrome.notifications.create(cancelId, {
           type: 'basic',
           iconUrl: 'icons/icon128.png',
-          title: `${name} — cancelled`,
+          title: `${name}: cancelled`,
           message: `${prev.venueName} on ${displayDate} has been cancelled`,
           priority: 2,
         });
@@ -298,7 +319,9 @@ async function updateBadge() {
   if (list.length !== stored.length) {
     await storageSet({ unreadNotifications: list });
   }
-  const activeIds = new Set(list.map(n => n.id));
+  // Dismissed shows leave the unread list but keep their reminder record;
+  // without it the same reminder came back on every hourly check.
+  const activeIds = new Set([...list.map(n => n.id), ...(result.dismissedNotifIds || [])]);
   const nt = result.notifiedThresholds || {};
   const cleanedNt = {};
   for (const [k, v] of Object.entries(nt)) {
@@ -310,7 +333,7 @@ async function updateBadge() {
   const count = list.length;
   if (count > 0) {
     chrome.action.setBadgeText({ text: String(count) });
-    chrome.action.setBadgeBackgroundColor({ color: '#ffd54f' });
+    chrome.action.setBadgeBackgroundColor({ color: '#cbff4d' });
   } else {
     chrome.action.setBadgeText({ text: '' });
   }
@@ -324,7 +347,7 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.notifications.onClicked.addListener((notifId) => {
-  chrome.tabs.create({ url: chrome.runtime.getURL('analysis/analysis.html') + '#today' });
+  chrome.tabs.create({ url: chrome.runtime.getURL('analysis/analysis.html') + '#foryou?range=month' });
   chrome.notifications.clear(notifId);
   // Cancellation notifications are ephemeral — no need to track dismissal
   if (notifId.endsWith('-cancelled')) return;
@@ -341,77 +364,7 @@ chrome.notifications.onClicked.addListener((notifId) => {
   });
 });
 
-// buildNotifId is background-specific; parseEvents is regex-based (no DOM needed)
-// matchesArtist, formatLead, parseEventDateTime are imported from shared/parser.js
-
-function parseEvents(html) {
-  const events = [];
-  const blocks = html.split(/<!--\s*ENTRY:\s*#(\d+)\s+(\d{2})\.(\d{2})\.(\d{4})\s*-->/);
-
-  for (let i = 1; i + 4 < blocks.length; i += 5) {
-    const id = blocks[i];
-    const day = blocks[i + 1];
-    const month = blocks[i + 2];
-    const year = blocks[i + 3];
-    const block = blocks[i + 4];
-    const dateStr = buildDateStr(day, month, year);
-    const displayDate = `${day}. ${month}. ${normalizeYear(year)}`;
-
-    const addrMatch = block.match(/<div class="calender-entry-address">\s*([\s\S]*?)<\/div>/);
-    const address = addrMatch ? addrMatch[1].replace(/\s+/g, ' ').trim() : '';
-
-    const dayMatch = block.match(/<td align="left" class="tagUhrzeit">(\w+)<\/td>/);
-    const timeMatch = block.match(/<td align="right" class="tagUhrzeit">([\d.]+)<\/td>/);
-    const dayOfWeek = dayMatch ? dayMatch[1] : '';
-    const time = timeMatch ? timeMatch[1] : '';
-
-    const venueMatch = block.match(/<td colspan="5" align="center" valign="middle" class="name-box">([\s\S]*?)<\/td>/);
-    let venueName = '';
-    if (venueMatch) {
-      const inner = venueMatch[1];
-      const aMatch = inner.match(/<a[^>]*>([\s\S]*?)<\/a>/);
-      venueName = fixVenueSpacing(aMatch ? aMatch[1].replace(/\s+/g, ' ').trim() : inner.replace(/\s+/g, ' ').trim());
-    }
-
-    const infoMatch = block.match(/<div class="calender-entry-info">([\s\S]*?)<\/div>\s*<\/td>/);
-    let infoHTML = '';
-    if (infoMatch) {
-      infoHTML = infoMatch[1];
-    }
-    let infoText = '';
-    if (infoMatch) {
-      infoText = infoMatch[1]
-        .replace(/<br\s*\/?>/gi, '\n')
-        .replace(/<[^>]+>/g, '')
-        .replace(/&nbsp;/g, ' ')
-        .replace(/&/g, '&')
-        .replace(/</g, '<')
-        .replace(/>/g, '>')
-        .replace(/&#(\d+);/g, (_, c) => String.fromCharCode(c))
-        .replace(/[\u2018\u2019\u201A\u201B\u2032\u2035]/g, "'")
-        .replace(/[\u201C\u201D\u201E\u201F\u2033\u2036]/g, '"')
-        .replace(/[ \t]+/g, ' ')
-        .trim();
-    }
-
-    const artistLinks = extractArtistLinks(infoHTML, infoText);
-
-    events.push({
-      id: `centry.${id}`,
-      dateStr,
-      dayOfWeek,
-      time,
-      address,
-      venueName,
-      infoText,
-      infoHTML,
-      artistLinks,
-      displayDate,
-    });
-  }
-
-  return events;
-}
+// parseEvents, matchesArtist, formatLead and parseEventDateTime come from shared/parser.js
 
 async function catalogueCollectArtists(events) {
   try {

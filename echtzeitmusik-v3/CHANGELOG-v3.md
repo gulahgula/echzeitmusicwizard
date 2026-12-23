@@ -1,3 +1,76 @@
+# echtzeitmusik v3.2.1 (December 2026)
+
+- "Find music" keeps trying for about a minute when MusicBrainz is overloaded,
+  instead of giving up after four tries.
+
+---
+
+# echtzeitmusik v3.2.0 (December 2026)
+
+**New dashboard.** Six pages (For you, Shows, Calendar, Artists, Map, Archive), one
+search for artists, venues and sounds, and one artist panel that opens from any
+name. Works on narrow windows, with the keyboard and in dark mode.
+
+- **For you**: shows ranked by who you follow, who plays with them, and the
+  sounds you pick. Every ranked show says why. The popup shows the same reasons.
+- **Listen before you go**: "Find music" asks MusicBrainz for an artist's own
+  pages. Only the name is sent, only on request, and an uncertain match says so.
+- **Scene map**: who shared a set with whom, for everyone or around the artists
+  you follow, with the same data as a list.
+- **Archive**: what has been kept so far in numbers, with the most common sounds
+  and busiest venues, and every artist with their shows, venues and partners.
+- **Shows**: the next two weeks as bars, to pick a day.
+- **Calendar**: download all shows by the artists you follow as one file. The
+  code for a subscribable feed is in `feed/`, not in use.
+
+**Look.** Popup, dashboard and about page share one type family (Newsreader,
+bundled, no request to a font service), and small print is larger.
+
+**Fixed.**
+- Links in listings were often given to the wrong artist, or a venue's page to
+  the artist. A link now counts only if the artist's name is in its address.
+- Names keep their accents, and one spelling of ß no longer splits a person.
+- Calendar entries carry the Berlin time zone.
+- An archive entry whose key changed was stored twice.
+- Opening the archive could wipe who played with whom for shows that had left the
+  calendar. Partners are kept now.
+- Shows saved under two spellings of one venue ("PANDAplatforma") became
+  duplicates and inflated its count. They are merged under the calendar's spelling.
+- Reminders show the artist's name with its accents.
+
+---
+
+# echtzeitmusik v3.1.0 (December 2026)
+
+**Artist detection.** Measured on the 98 listings online on 23 December 2026,
+labelled by hand: listings with every artist right went from 64 to 97, missed
+artists from 51 to 1, wrong ones from 25 to 0. The rules were written against the
+same 98 listings, so expect somewhat less on new ones.
+- A line written like the credit lines around it now counts as a credit line, so
+  an unknown instrument ("sirens", "dan bau") no longer hides its player.
+- "First set: Name - instrument", "Name (x) and Name (y)", members in brackets,
+  bare lists of names, "DJ Name", "FAUSTROLL 4" and "aka" are understood.
+- Band names with "and" stay whole ("LIP AND OUT"); country codes, subtitles in
+  brackets, quoted work titles and composers of the programme are not artists.
+- Series titles are recognised because their line-ups share nobody
+  ("Experimontag").
+
+**Reminders.**
+- A followed show was announced as "cancelled" as soon as it started, and all of
+  them were when the site was down. Only a future listing that has left the
+  calendar counts now.
+- A dismissed reminder came back every hour.
+- Shows on the 1st had no 1-day reminder, because only the current month was read.
+- Two shows by one artist within a day each get a reminder.
+
+**Calendar export.** Shows from 22:00 produced an invalid end time. Entries now
+carry the artists, the venue and the programme note.
+
+**Popup.** Line-ups over eight can be unfolded instead of being cut off; venue
+names are no longer split or glued ("Schnei derei", "PANDAplatforma").
+
+---
+
 # echtzeitmusik v3.0.0
 
 ## Reminder notifications fixed (July 2026, round 7)
