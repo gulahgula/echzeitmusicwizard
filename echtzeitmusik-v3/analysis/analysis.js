@@ -179,8 +179,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function person(a) {
     const on = followed.has(a.key);
     return h('button', { type: 'button', class: `person${on ? ' on' : ''}`, 'data-focus': `person-${a.key}`, onclick: e => showArtist(a.key, e.currentTarget) },
-      h('span', { class: 'n' }, a.name), on && h('span', { class: 'i' }, 'following'),
-      a.instruments.length > 0 && h('span', { class: 'i' }, a.instruments.join(', ')));
+      h('span', { class: 'n' }, a.name), h('span', { class: 'i' }, [on && 'following', ...a.instruments].filter(Boolean).join(', ')));
   }
   function showCard(ev, { reasons = [], lead = false, date = false } = {}) {
     const acts = ev.artists.filter(a => a.isAct), people = ev.artists.filter(a => !a.isAct);
