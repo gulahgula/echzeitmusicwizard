@@ -512,12 +512,33 @@ function normalizeForDedup(name) {
     return totalRemoved;
   }
 
-  // Partner counts from before 3.0 were inflated. The names are right and may
-  // come from shows the site no longer lists, so they stay and count once.
-  async function resetPartnerCounts() {
-    for (const artist of await getAll()) {
-      if (!artist.collaborators?.length) continue;
-      artist.collaborators = artist.collaborators.map(c => (typeof c === 'string' ? c : { ...c, count: 1 }));
+  // Who played with whom, read again from the listings kept with every show.
+  // Version 3.0 emptied these lists when its archive was first opened, and
+  // counts from before that were inflated. Known names always stay.
+  async function partnersFromShows() {
+    const all = await getAll();
+    const setsOf = new Map();
+    const read = text => {
+      if (!setsOf.has(text)) setsOf.set(text, extractPerformanceBlocks(text).map(b => b.map(n => normalizeArtistName(n))));
+      return setsOf.get(text);
+    };
+    for (const artist of all) {
+      const self = normalizeForDedup(artist.name), found = new Map();
+      for (const ev of artist.events || []) {
+        const partners = new Map();
+        for (const set of ev.description ? read(ev.description) : []) {
+          if (!set.some(n => normalizeForDedup(n) === self)) continue;
+          for (const n of set) if (normalizeForDedup(n) !== self && !looksLikeNonArtist(n) && !isSeriesTitle(n)) partners.set(normalizeForDedup(n), n);
+        }
+        partners.forEach((name, key) => found.set(key, { name, count: (found.get(key)?.count || 0) + 1 }));
+      }
+      for (const c of artist.collaborators || []) {
+        const known = typeof c === 'string' ? { name: c } : c, key = normalizeForDedup(known.name);
+        found.set(key, { ...known, count: found.get(key)?.count || 1 });
+      }
+      const next = [...found.values()];
+      if (JSON.stringify(next) === JSON.stringify(artist.collaborators || [])) continue;
+      artist.collaborators = next;
       await putArtist(artist);
     }
   }
@@ -528,10 +549,6 @@ function normalizeForDedup(name) {
     await init();
     await dedupEvents(knownVenues);
     const preSyncInfo = await getSyncInfo();
-    if (!preSyncInfo?.countsRebuilt) {
-      await resetPartnerCounts();
-      await setSyncInfo({ ...preSyncInfo, countsRebuilt: true });
-    }
     // Clean any self-collaborations from DB (case-insensitive match)
     const allArtists = await getAll();
     for (const a of allArtists) {
@@ -626,6 +643,10 @@ function normalizeForDedup(name) {
         await putArtist(keep);
       }
       await setSyncInfo({ ...preSyncInfo, keysLowered: true });
+    }
+    if (!preSyncInfo?.partnersFromShows) {
+      await partnersFromShows();
+      await setSyncInfo({ ...(await getSyncInfo()), partnersFromShows: true });
     }
     // Silently purge any non-artist entries (instruments, noise words, etc.)
     const allRaw = await getAll();
