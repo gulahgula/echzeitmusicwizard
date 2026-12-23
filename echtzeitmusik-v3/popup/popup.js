@@ -713,7 +713,7 @@ document.addEventListener('DOMContentLoaded', () => {
           const norm = a.trim().replace(/[:;,.\s]+$/, '').replace(/\s+/g, ' ');
           if (!artistConcerts[norm]) artistConcerts[norm] = [];
           const label = isDay ? ev.time : ev.dateStr.replace(/\.\d{4}$/, '');
-          artistConcerts[norm].push(`<span class="nowrap">${label}/${escapeHtml(ev.venueName)}</span>`);
+          artistConcerts[norm].push(`<span class="nowrap">${escapeHtml(label)}/${escapeHtml(ev.venueName)}</span>`);
         });
       });
       const entries = Object.entries(artistConcerts);
