@@ -164,7 +164,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // What we know about one artist's music, in words that say how sure we are.
   function musicLine(key) {
     const { links, status } = musicOf(key), name = nameOf(key);
-    if (busy.has(key)) return h('span', { class: 'muted' }, 'Looking…');
+    if (busy.has(key)) return h('span', { class: 'muted' }, 'Looking… this can take half a minute when MusicBrainz is busy');
     if (links.length) {
       return [links.map(l => ext(l.url, l.label)), status === 'unsure' && h('span', { class: 'muted small' }, 'Same name, but check that it is the same person')];
     }

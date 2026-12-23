@@ -90,6 +90,16 @@ test('music lookup takes the right person or says it cannot tell', () => {
   const links = c.Insights.linksFromRelations([{ type: 'x', url: { resource: 'https://annlee.bandcamp.com/' } }, { type: 'official homepage', url: { resource: 'javascript:alert(1)' } }]);
   assert.deepStrictEqual([links.bandcamp, links.website], ['https://annlee.bandcamp.com/', '']);
 });
+test('music lookup outlasts a busy MusicBrainz', async () => {
+  let asked = 0;
+  const w = sandbox({ setTimeout: f => (String(f).includes('abort') ? 0 : setTimeout(f, 0)), fetch: async url => {
+    if (++asked <= 8) return { ok: false, status: 503 };
+    return { ok: true, json: async () => (url.includes('url-rels') ? { relations: [{ type: 'bandcamp', url: { resource: 'https://annlee.bandcamp.com/' } }] } : { artists: [{ id: '1', name: 'Ann Lee', disambiguation: 'pianist' }] }) };
+  } });
+  ['shared/dictionaries.js', 'shared/extractor.js', 'shared/parser.js', 'shared/insights.js'].forEach(w.run);
+  const found = await w.Insights.findMusic('Ann Lee', ['piano']);
+  assert.strictEqual(found.links.bandcamp, 'https://annlee.bandcamp.com/');
+});
 test('a link belongs to an artist only if it carries the name', () => {
   assert.ok(c.isOwnUrl('Ann Lee', 'https://annlee.bandcamp.com/'));
   assert.ok(!c.isOwnUrl('Ann Lee', 'https://venue.example/'));

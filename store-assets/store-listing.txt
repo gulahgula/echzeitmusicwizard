@@ -2,7 +2,7 @@ CHROME WEB STORE LISTING
 =========================
 
 Extension Name: echtzeitmusik Berlin
-Version: 3.2.0
+Version: 3.2.1
 Category: Productivity (alt: News & Weather)
 Language: English
 

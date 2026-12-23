@@ -192,18 +192,21 @@ const Insights = (() => {
 
   const wait = ms => new Promise(r => setTimeout(r, ms));
   let queue = Promise.resolve();
-  // MusicBrainz allows one request a second and answers 503 when it is busy.
+  // MusicBrainz allows one request a second. When it is overloaded it turns
+  // requests away for up to half a minute at a time, so keep trying for about a
+  // minute: quickly at first, then less often.
+  const PAUSES = [1.1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12];
   function ask(url) {
     const run = async () => {
-      for (let i = 0; i < 4; i++) {
-        await wait(i ? 1500 * 2 ** i : 1100);
+      for (const pause of PAUSES) {
+        await wait(pause * 1000);
         const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 12000);
+        const timer = setTimeout(() => ctrl.abort(), 8000);
         try {
           const res = await fetch(url, { signal: ctrl.signal });
           if (res.ok) return await res.json();
           if (res.status !== 503 && res.status !== 429) break;
-        } catch (e) { /* offline or timed out: try again */ } finally { clearTimeout(timer); }
+        } catch (e) { if (typeof navigator !== 'undefined' && navigator.onLine === false) break; } finally { clearTimeout(timer); }
       }
       throw new Error('MusicBrainz is busy');
     };

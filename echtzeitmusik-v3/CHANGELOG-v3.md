@@ -1,3 +1,10 @@
+# echtzeitmusik v3.2.1 (December 2026)
+
+- "Find music" keeps trying for about a minute when MusicBrainz is overloaded,
+  instead of giving up after four tries.
+
+---
+
 # echtzeitmusik v3.2.0 (December 2026)
 
 **New dashboard.** Six pages (For you, Shows, Calendar, Artists, Map, Archive), one
