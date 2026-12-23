@@ -44,4 +44,5 @@ See [PRIVACY.md](echtzeitmusik-v3/PRIVACY.md) for the full privacy policy.
 
 ```bash
 node --test tests/*.test.js
+node tests/popup-layout.js   # popup in Chromium, needs Playwright
 ```
