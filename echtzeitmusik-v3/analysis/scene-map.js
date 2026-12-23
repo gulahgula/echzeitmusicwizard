@@ -100,7 +100,7 @@ const SceneMap = (() => {
     const state = { venue, selected, hover: null, k: 1, x: 0, y: 0 };
     let W = 0, H = 0, frame = 0;
 
-    const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    const css = name => getComputedStyle(stage).getPropertyValue(name).trim();
     function fit() {
       if (!nodes.length) return;
       const xs = nodes.map(n => n.x), ys = nodes.map(n => n.y);

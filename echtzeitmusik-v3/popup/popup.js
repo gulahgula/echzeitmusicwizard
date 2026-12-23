@@ -52,10 +52,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const bell = document.querySelector('[data-filter="notifications"]');
     if (!bell) return;
     if (notifMode === 'off') {
-      bell.textContent = '🔇';
       bell.classList.add('dimmed');
     } else {
-      bell.textContent = '🔔';
       bell.classList.remove('dimmed');
     }
   }
@@ -644,7 +642,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const calLink = document.createElement('a');
       calLink.href = '#';
       calLink.className = 'calendar-link';
-      calLink.textContent = '📅 Calendar';
+      calLink.textContent = 'Add to calendar';
       calLink.addEventListener('click', e => {
         e.preventDefault();
         downloadICS(ev);
@@ -656,7 +654,7 @@ document.addEventListener('DOMContentLoaded', () => {
       ssBtn.href = '#';
       ssBtn.className = 'screenshot-btn';
       ssBtn.title = 'Download event card as image';
-      ssBtn.textContent = '\u2913 Card';
+      ssBtn.textContent = 'Save as image';
       ssBtn.addEventListener('click', e => {
         e.preventDefault();
         e.stopPropagation();
@@ -751,7 +749,7 @@ document.addEventListener('DOMContentLoaded', () => {
       btn.textContent = 'Following';
       btn.classList.add('followed');
       if (nameSpan) { nameSpan.textContent = `✓ ${name}`; nameSpan.classList.add('followed'); }
-      showPopupToast(`✓ Following ${name}`);
+      showPopupToast(`Following ${name}`);
       justFollowed = true;
       setTimeout(() => justFollowed = false, 15000);
       const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
@@ -760,7 +758,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const response = await chrome.runtime.sendMessage({ action: 'artistFollowed', name });
         if (response?.ok) {
           if (response.upcoming > 0) {
-            showPopupToast(`🔔 ${response.artistName}: ${response.eventInfo} (in ${response.label})`);
+            showPopupToast(`${response.artistName}: ${response.eventInfo} (in ${response.label})`);
             if (tabId) {
               chrome.scripting.executeScript({
                 target: { tabId },
@@ -769,13 +767,13 @@ document.addEventListener('DOMContentLoaded', () => {
               }).catch(() => {});
             }
           } else {
-            showPopupToast(`ℹ No upcoming events found for ${name}`);
+            showPopupToast(`No upcoming events found for ${name}`);
           }
         } else {
-          showPopupToast(`⚠ Could not check events: ${response?.error || 'unknown error'}`);
+          showPopupToast(`Could not check events: ${response?.error || 'unknown error'}`);
         }
       } catch (e) {
-        showPopupToast(`⚠ Failed to check events: ${e.message || e}`);
+        showPopupToast(`Failed to check events: ${e.message || e}`);
       }
     } else {
       watchedArtists.splice(idx, 1);
@@ -840,7 +838,7 @@ color:#e0e0e0;max-width:380px;box-shadow:0 4px 16px rgba(0,0,0,0.4);display:flex
 
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg.action === 'showToast' && !justFollowed) {
-      showPopupToast(`🔔 ${msg.artistName} — ${msg.eventInfo}`);
+      showPopupToast(`${msg.artistName} — ${msg.eventInfo}`);
     }
   });
 
@@ -854,7 +852,7 @@ color:#e0e0e0;max-width:380px;box-shadow:0 4px 16px rgba(0,0,0,0.4);display:flex
     pauseRow.className = 'notif-pause-row';
     const pauseBtn = document.createElement('button');
     pauseBtn.className = 'notif-pause-btn';
-    pauseBtn.textContent = '🔇 Pause notifications';
+    pauseBtn.textContent = 'Pause reminders';
     pauseBtn.addEventListener('click', () => {
       notifMode = 'off';
       chrome.storage.local.set({ notifMode: 'off' });

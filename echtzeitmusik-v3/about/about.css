@@ -114,7 +114,7 @@ footer {
 
 /* Shared editorial direction */
 :root { --paper:#f4f0e7; --ink:#20231e; --muted:#6e7168; --line:#d8d1c4; --lime:#cbff4d; --coral:#ef6954; --blue:#325d8c; }
-body { background:var(--paper); color:var(--ink); font-family:"Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; }
+body { background:var(--paper); color:var(--ink); font-family:Newsreader, "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; }
 header { padding:52px 24px 34px; text-align:left; background:linear-gradient(125deg,#f9f6ef 0%,#edf0d9 100%); border-bottom:1px solid var(--ink); }
 .header-icon-row { max-width:640px; margin:0 auto 13px; justify-content:flex-start; gap:15px; }
 .about-icon { width:42px; height:42px; border-radius:0; border:1px solid var(--ink); box-shadow:3px 3px 0 var(--coral); }
@@ -132,3 +132,16 @@ a { color:var(--blue); text-decoration-color:var(--coral); text-underline-offset
 .tip-link { color:var(--ink); background:var(--lime); padding:2px 5px; }
 footer { max-width:none; padding:14px max(24px,calc((100vw - 640px)/2)); background:var(--ink); border:0; color:#d8d5ca; }
 .version { color:var(--lime); }
+
+/* 3.2: same dark slab and type as the dashboard */
+header { background:#1a1d18; color:#f4f0e7; border:0; }
+header h1 { color:#f4f0e7; font-weight:600; font-size:46px; letter-spacing:-.05em; }
+header h1 span { color:#ff9680; }
+.tagline { color:#bcbeb1; font-size:20px; }
+main { max-width:688px; }
+section, section:first-child { padding:18px 0; margin:0; border:0; border-bottom:1px solid var(--line); }
+section:hover { border-color:var(--line); }
+section h2 { color:var(--ink); font-family:inherit; font-size:25px; font-weight:600; letter-spacing:-.02em; text-transform:none; }
+section p, section li { font-size:17px; line-height:1.6; }
+.version { font-family:inherit; }
+footer { font-size:14px; }

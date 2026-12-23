@@ -1,4 +1,4 @@
-// echtzeitmusik dashboard: one set of listings, five views on it, and one
+// echtzeitmusik dashboard: one set of listings, six views on it, and one
 // artist panel that opens from anywhere.
 document.addEventListener('DOMContentLoaded', () => {
   const CALENDAR = 'https://echtzeitmusik.de/index.php?page=calendar&filter=all';
@@ -43,13 +43,11 @@ document.addEventListener('DOMContentLoaded', () => {
   const dayStart = (d = new Date()) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
   const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
   const isoDay = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  function dayLabel(d) {
-    const diff = Math.round((dayStart(d) - dayStart()) / 864e5);
-    const date = d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
-    return diff === 0 ? `Tonight, ${date}` : diff === 1 ? `Tomorrow, ${date}` : date;
-  }
   const shortDay = d => d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
   const clock = ev => ev.time.replace('.', ':');
+  // A date as a small poster: weekday, big number, month.
+  const dateBlock = d => h('span', { class: 'date' }, h('small', null, d.toLocaleDateString('en-GB', { weekday: 'short' })),
+    h('b', null, d.getDate()), h('small', null, d.toLocaleDateString('en-GB', { month: 'short', year: d.getFullYear() === new Date().getFullYear() ? undefined : '2-digit' })));
   function toast(text) {
     const el = h('div', { class: 'toast' }, text);
     $('toasts').append(el);
@@ -79,7 +77,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Addresses used by the popup, notifications and older versions.
     if (RANGES.some(([id]) => id === name)) return { name: 'shows', p: { range: name, ...p } };
     if (name === 'following') return { name: 'foryou', p };
-    if (name === 'catalogue') return { name: 'artists', p: { scope: 'archive', ...p } };
+    if (name === 'catalogue' || (name === 'artists' && p.scope === 'archive')) return { name: 'archive', p: { ...p, scope: '' } };
     return { name: VIEWS[name] ? name : 'foryou', p };
   }
   function link(name, p = {}) {
@@ -200,8 +198,8 @@ document.addEventListener('DOMContentLoaded', () => {
         ext(ev.mapHref || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${ev.venueName} ${ev.address}`)}`, 'Directions'),
         ev.venueWeb && ext(ev.venueWeb, 'Venue website')),
       open && details(ev, people));
-    return h('article', { class: `show${lead ? ' lead' : ''}` },
-      h('div', { class: 'when' }, h('b', null, clock(ev)), date && h('span', null, shortDay(ev.start)), ev.freeEntry && h('span', { class: 'free' }, 'Free entry')),
+    return h('article', { class: `show${lead ? ' lead slab' : ''}` },
+      h('div', { class: 'when' }, date && dateBlock(ev.start), h('b', { class: 'time' }, clock(ev)), ev.freeEntry && h('span', { class: 'free' }, 'Free entry')),
       body);
   }
   function details(ev, people) {
@@ -223,6 +221,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const upcoming = () => shows.filter(s => s.start.getTime() > Date.now() - 2 * 36e5);
   function inRange(ev, range) {
     const today = dayStart();
+    if (/^\d{4}-/.test(range)) return ev.day === range;
     const [from, to] = { today: [0, 1], tomorrow: [1, 2], next7: [0, 7], month: [0, 30] }[range] || [0, 9999];
     return ev.start >= addDays(today, from) && ev.start < addDays(today, to);
   }
@@ -262,7 +261,7 @@ document.addEventListener('DOMContentLoaded', () => {
           later && h('div', null, h('h2', null, 'Next show that fits'), showCard(later.ev, { reasons: later.reasons, lead: true, date: true })),
           rest.length > 0 && h('section', { style: fits.length || later ? 'margin-top:34px' : null },
             hasTaste && h('h2', null, fits.length ? 'Also on' : 'All shows'),
-            rest.slice(0, 12).map(r => showCard(r.ev, { date: dated })),
+            rest.slice(0, 12).map((r, i) => showCard(r.ev, { date: dated, lead: !hasTaste && i === 0 })),
             rest.length > 12 && h('p', { style: 'margin-top:16px' }, h('a', { href: link('shows', { range }) }, `See all ${pool.length} shows`))),
           !pool.length && h('div', { class: 'empty' }, h('h2', null, `Nothing listed ${when}`), h('p', null, 'Look a little further ahead.'),
             h('button', { type: 'button', class: 'btn primary', onclick: () => refine({ range: 'month' }) }, 'Show the next 30 days'))),
@@ -284,6 +283,23 @@ document.addEventListener('DOMContentLoaded', () => {
     ];
   }
 
+  const dayHead = (d, n) => h('header', null, h('b', null, d.getDate()),
+    h('h2', null, { [isoDay(new Date())]: 'Tonight', [isoDay(addDays(dayStart(), 1))]: 'Tomorrow' }[isoDay(d)] || d.toLocaleDateString('en-GB', { weekday: 'long' }),
+      h('small', null, d.toLocaleDateString('en-GB', { month: 'long', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }))),
+    h('span', { class: 'muted' }, plural(n, 'show')));
+  // The next two weeks at a glance: a taller bar is a fuller evening.
+  function fortnight(all, range) {
+    const days = Array.from({ length: 14 }, (_, i) => addDays(dayStart(), i));
+    const on = new Map(days.map(d => [isoDay(d), all.filter(s => s.day === isoDay(d))]));
+    const most = Math.max(1, ...[...on.values()].map(l => l.length));
+    return h('div', { class: 'fortnight', role: 'group', 'aria-label': 'Pick a day' }, days.map(d => {
+      const iso = isoDay(d), list = on.get(iso), mine = list.some(s => s.artists.some(a => followed.has(a.key)));
+      return h('button', { type: 'button', 'aria-pressed': String(range === iso), 'data-focus': `day-${iso}`, disabled: !list.length,
+        'aria-label': `${shortDay(d)}, ${plural(list.length, 'show')}${mine ? ', with an artist you follow' : ''}`, onclick: () => refine({ range: range === iso ? '' : iso }) },
+        h('i', { class: mine ? 'mine' : null, style: `height:${Math.round(list.length / most * 44)}px` }), h('b', null, d.getDate()), h('small', null, d.toLocaleDateString('en-GB', { weekday: 'short' })));
+    }));
+  }
+
   function showsView(p) {
     const range = p.range || 'next7';
     const all = upcoming();
@@ -296,12 +312,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const filtered = p.venue || p.sound || p.free;
     return [
       head('Shows', `${plural(list.length, 'show')} at ${plural(new Set(list.map(s => s.venueName)).size, 'venue')}.`, seg('When', RANGES, range, id => refine({ range: id }))),
+      fortnight(all, range),
       h('div', { class: 'bar' },
         select('Venue', 'All venues', [...new Set(all.map(s => s.venueName))].sort((a, b) => a.localeCompare(b)), p.venue, v => refine({ venue: v })),
         select('Sound', 'All sounds', [...new Set([p.sound, ...commonSounds(40)].filter(Boolean))].sort(), p.sound, v => refine({ sound: v })),
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!p.free, onchange: e => refine({ free: e.target.checked ? '1' : '' }) }), 'Free entry only'),
         filtered && h('button', { type: 'button', class: 'link', onclick: () => refine({ venue: '', sound: '', free: '' }) }, 'Clear filters')),
-      [...days.values()].map(group => h('section', { class: 'day' }, h('h2', null, dayLabel(group[0].start)), group.map(s => showCard(s)))),
+      [...days.values()].map(group => h('section', { class: 'day' }, dayHead(group[0].start, group.length), group.map(s => showCard(s)))),
       !list.length && h('div', { class: 'empty' }, h('h2', null, 'No shows match'), h('p', null, filtered ? 'Try fewer filters or a longer period.' : 'Nothing is listed for this period yet.'),
         h('button', { type: 'button', class: 'btn primary', onclick: () => refine({ range: 'all', venue: '', sound: '', free: '' }) }, 'Show everything')),
     ];
@@ -338,20 +355,76 @@ document.addEventListener('DOMContentLoaded', () => {
     const cap = Number(p.show) || 100;
     const box = h('input', { type: 'search', placeholder: 'Filter by name', 'aria-label': 'Filter by name', value: p.q || '', 'data-focus': 'artist-q', oninput: e => refine({ q: e.target.value, show: '' }) });
     return [
-      head('Artists', { soon: `${plural(list.length, 'artist')} with a show coming up.`, archive: `${plural(list.length, 'artist')} seen since you installed the extension.`, following: `You follow ${plural(list.length, 'artist')}.` }[scope],
-        seg('Which artists', [['soon', 'Playing soon'], ['archive', 'Everyone seen'], ['following', 'Following']], scope, id => refine({ scope: id, show: '' }))),
+      head('Artists', { soon: `${plural(list.length, 'artist')} with a show coming up.`, following: `You follow ${plural(list.length, 'artist')}.` }[scope],
+        seg('Which artists', [['soon', 'Playing soon'], ['following', 'Following']], scope, id => refine({ scope: id, show: '' }))),
       h('div', { class: 'bar' }, box,
         select('Sound', 'All sounds', [...sounds].filter(([s, n]) => n > 1 || s === p.sound).map(([s]) => s).sort(), p.sound, v => refine({ sound: v, show: '' })),
         seg('Sort', [['next', 'Next show'], ['most', 'Most shows'], ['name', 'A to Z']], sort, id => refine({ sort: id }))),
-      h('ul', { class: 'rows' }, list.slice(0, cap).map(r => h('li', { class: r.key === openArtist ? 'current' : null },
+      h('ul', { class: 'rows' }, list.slice(0, cap).map((r, i) => h('li', { class: r.key === openArtist ? 'current' : null },
         h('button', { type: 'button', class: 'open', 'data-focus': `row-${r.key}`, onclick: e => showArtist(r.key, e.currentTarget) },
+          // A run of names on one day carries the date once.
+          r.next && !(sort === 'next' && i && list[i - 1].next?.day === r.next.day) ? dateBlock(r.next.start) : h('span', { class: 'date' }),
           h('span', null, h('b', null, r.name), r.sounds.slice(0, 4).join(', ')),
-          h('span', null, r.next ? `${shortDay(r.next.start)}, ${r.next.venueName}` : r.last ? `Last seen ${shortDay(new Date(`${r.last}T12:00`))}` : 'No show listed', r.count > 1 && ` (${r.count} shows)`)),
+          h('span', null, r.next ? r.next.venueName : 'No show listed', r.count > 1 && h('small', null, `${r.count} shows`))),
         followButton(r.key, true)))),
       list.length > cap && h('p', { style: 'margin-top:18px' }, h('button', { type: 'button', class: 'btn', onclick: () => refine({ show: String(cap + 200) }) }, `Show more (${list.length - cap} left)`)),
       !list.length && h('div', { class: 'empty' }, h('h2', null, scope === 'following' && !q ? 'You follow nobody yet' : 'No artist matches'),
-        h('p', null, scope === 'following' && !q ? 'Open an artist and press Follow. You get a reminder before each of their shows.' : 'Check the spelling, or look through everyone seen so far.'),
-        h('button', { type: 'button', class: 'btn primary', onclick: () => refine({ scope: scope === 'following' ? 'soon' : 'archive', q: '', sound: '' }) }, scope === 'following' ? 'See who plays soon' : 'Search everyone seen')),
+        h('p', null, scope === 'following' && !q ? 'Open an artist and press Follow. You get a reminder before each of their shows.' : 'Check the spelling, or look in the archive.'),
+        h('button', { type: 'button', class: 'btn primary', onclick: () => (scope === 'following' ? refine({ scope: 'soon', q: '', sound: '' }) : go('archive', { q: p.q })) }, scope === 'following' ? 'See who plays soon' : 'Search the archive')),
+    ];
+  }
+
+  // Everything seen since the extension was installed. The site drops a show once
+  // it is over, so this is the only place where the past is kept.
+  function archiveView(p) {
+    const sort = p.sort || 'active', q = foldDiacritics(p.q || ''), today = isoDay(new Date());
+    const people = archive.filter(r => !looksLikeNonArtist(r.name) && !isSeriesTitle(r.name))
+      .map(r => ({ key: artistKey(r.name), name: r.name, sounds: [...new Set((r.instruments || []).map(i => expandSingleInstrument(i.name)))], venues: [...(r.venues || [])].sort((a, b) => (b.count || 1) - (a.count || 1)),
+        partners: [...(scene.partners.get(artistKey(r.name)) || [])].sort((a, b) => b[1] - a[1]), events: r.events || [], last: (r.events || []).map(e => e.date).filter(d => d && d <= today).sort().pop() || '' }));
+    if (!people.length) {
+      return [head('Archive', ''), h('div', { class: 'empty' }, h('h2', null, 'Nothing kept yet'), h('p', null, 'Every artist and show in the calendar is saved here, on this computer, so you can look back after the site has removed them.'))];
+    }
+    const past = new Set(), all = new Set(), rooms = new Map(), instruments = new Map();
+    let since = today;
+    for (const r of people) {
+      for (const e of r.events) {
+        const id = `${e.date}|${e.venue}|${e.time}`;
+        if (!all.has(id) && e.venue) rooms.set(e.venue, (rooms.get(e.venue) || 0) + 1);
+        all.add(id);
+        if (e.date && e.date < today) { past.add(id); if (e.date < since) since = e.date; }
+      }
+      r.sounds.forEach(s => instruments.set(s, (instruments.get(s) || 0) + 1));
+    }
+    const list = people.filter(r => (!q || [r.name, ...r.sounds, ...r.venues.map(v => v.name)].some(t => foldDiacritics(t).includes(q)))
+      && (!p.sound || r.sounds.some(s => Insights.matchesSound(s, p.sound))) && (!p.venue || r.venues.some(v => v.name === p.venue)))
+      .sort((a, b) => (sort === 'active' ? b.events.length - a.events.length : sort === 'recent' ? (a.last < b.last ? 1 : a.last > b.last ? -1 : 0) : sort === 'venues' ? b.venues.length - a.venues.length : 0) || a.name.localeCompare(b.name));
+    const cap = Number(p.show) || 60;
+    const top = (map, n) => [...map].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, n);
+    const bars = (title, rows, key) => h('div', null, h('h3', null, title), h('ul', { class: 'bars' }, rows.map(([name, n]) => h('li', null,
+      h('button', { type: 'button', 'aria-pressed': String(p[key] === name), 'data-focus': `bar-${key}-${name}`, onclick: () => refine({ [key]: p[key] === name ? '' : name, show: '' }) },
+        h('span', null, name), h('i', { style: `width:${n / rows[0][1] * 100}%` }), h('b', null, n))))));
+    const figure = (n, text) => h('p', null, h('b', null, n.toLocaleString('en-GB')), text);
+    return [
+      h('section', { class: 'kept slab' },
+        h('div', null, h('h1', null, 'Archive'),
+          h('p', { class: 'muted' }, past.size ? `Kept on this computer. The earliest show is from ${shortDay(new Date(`${since}T12:00`))}.` : 'Kept on this computer. The site removes shows once they are over; here they stay.'),
+          h('div', { class: 'figures' }, figure(people.length, 'artists'), figure(all.size, 'shows'), figure(rooms.size, 'venues'), past.size > 0 && figure(past.size, 'already played'))),
+        bars('Most common sounds', top(instruments, 5), 'sound'), bars('Busiest venues', top(rooms, 5), 'venue')),
+      h('div', { class: 'bar' },
+        h('input', { type: 'search', placeholder: 'Name, sound or venue', 'aria-label': 'Search the archive', value: p.q || '', 'data-focus': 'archive-q', oninput: e => refine({ q: e.target.value, show: '' }) }),
+        select('Sound', 'All sounds', [...new Set([p.sound, ...top(instruments, 60).map(([s]) => s)].filter(Boolean))].sort(), p.sound, v => refine({ sound: v, show: '' })),
+        select('Venue', 'All venues', [...rooms.keys()].sort((a, b) => a.localeCompare(b)), p.venue, v => refine({ venue: v, show: '' })),
+        seg('Sort', [['active', 'Most shows'], ['recent', 'Last played'], ['venues', 'Most venues'], ['name', 'A to Z']], sort, id => refine({ sort: id })),
+        (p.q || p.sound || p.venue) && h('button', { type: 'button', class: 'link', onclick: () => refine({ q: '', sound: '', venue: '', show: '' }) }, 'Clear filters')),
+      h('p', { class: 'muted small', style: 'margin-bottom:12px' }, plural(list.length, 'artist')),
+      h('ul', { class: 'cards' }, list.slice(0, cap).map(r => h('li', null,
+        h('button', { type: 'button', class: followed.has(r.key) ? 'on' : null, 'data-focus': `row-${r.key}`, onclick: e => showArtist(r.key, e.currentTarget) },
+          h('span', { class: 'n' }, h('b', null, r.events.length), r.events.length === 1 ? 'show' : 'shows'),
+          h('span', { class: 't' }, h('strong', null, r.name), r.sounds.length > 0 && h('span', null, r.sounds.slice(0, 3).join(', ')),
+            h('span', null, r.venues.slice(0, 2).map(v => v.name + (v.count > 1 ? ` (${v.count})` : '')).join(', ')),
+            r.partners.length > 0 && h('span', null, `With ${r.partners.slice(0, 2).map(([k]) => nameOf(k)).join(', ')}${r.partners.length > 2 ? ` and ${r.partners.length - 2} more` : ''}`)))))),
+      list.length > cap && h('p', { style: 'margin-top:18px' }, h('button', { type: 'button', class: 'btn', onclick: () => refine({ show: String(cap + 120) }) }, `Show more (${list.length - cap} left)`)),
+      !list.length && h('div', { class: 'empty' }, h('h2', null, 'Nothing matches'), h('p', null, 'Try a shorter word or fewer filters.')),
     ];
   }
 
@@ -360,7 +433,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const venues = new Map();
     scene.people.forEach(x => x.venues.forEach((n, v) => venues.set(v, (venues.get(v) || 0) + 1)));
     const connected = [...scene.people.values()].filter(x => scene.partners.get(x.key).size);
-    const stage = h('div', { class: 'stage' });
+    const stage = h('div', { class: 'stage slab' });
     const out = [
       head('Scene map', 'A line joins two people who shared a set. Thicker lines mean they did so more often. The map grows as your archive fills.',
         h('button', { type: 'button', class: 'btn', 'aria-pressed': String(asList), 'data-focus': 'map-list', onclick: () => refine({ list: asList ? '' : '1' }) }, 'Show as list')),
@@ -387,7 +460,7 @@ document.addEventListener('DOMContentLoaded', () => {
       return out;
     }
     out.push(stage, h('div', { class: 'key' },
-      h('span', null, h('i', { style: 'background:var(--ink)' }), 'Artist, larger with more shows'),
+      h('span', null, h('i', { style: 'background:#f4f0e7' }), 'Artist, larger with more shows'),
       h('span', null, h('i', { style: 'background:var(--lime)' }), 'You follow'),
       h('span', null, h('i', { style: 'background:var(--accent)' }), 'Selected'),
       h('span', { id: 'map-count' })));
@@ -440,7 +513,7 @@ document.addEventListener('DOMContentLoaded', () => {
             h('button', { type: 'button', onclick: () => refine({ month: '', day: '' }) }, 'Today'),
             h('button', { type: 'button', 'aria-label': 'Next month', 'data-focus': 'cal-next', onclick: () => step(1) }, '→')))),
       h('div', { class: 'month' }, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => h('div', { class: 'dow' }, d)), cells),
-      picked.length > 0 && h('section', { class: 'day' }, h('h2', null, dayLabel(picked[0].start)), picked.map(s => showCard(s))),
+      picked.length > 0 && h('section', { class: 'day' }, dayHead(picked[0].start, picked.length), picked.map(s => showCard(s))),
       feedCard(mineAhead),
     ];
   }
@@ -460,7 +533,7 @@ document.addEventListener('DOMContentLoaded', () => {
         mine.length > 0 && h('button', { type: 'button', class: `btn${feed ? '' : ' primary'}`, onclick: () => downloadICS(mine, 'echtzeitmusik-following.ics') }, `Download ${plural(mine.length, 'show')}`)));
   }
 
-  const VIEWS = { foryou: forYou, shows: showsView, artists: artistsView, map: mapView, calendar: calendarView };
+  const VIEWS = { foryou: forYou, shows: showsView, artists: artistsView, map: mapView, calendar: calendarView, archive: archiveView };
 
   // ── Artist panel ─────────────────────────────────────────────────────────
   function showArtist(key, opener) {
@@ -496,7 +569,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const partners = [...(scene.partners.get(key) || [])].sort((a, b) => b[1] - a[1] || nameOf(a[0]).localeCompare(nameOf(b[0])));
     const sounds = info?.instruments || (rec?.instruments || []).map(i => i.name);
     const known = musicOf(key).links.length || music[key] || busy.has(key);
-    panel.replaceChildren(
+    panel.replaceChildren(...[
       h('header', null, h('div', null, h('h2', { tabindex: '-1' }, name), sounds.length > 0 && h('p', { class: 'muted' }, sounds.join(', '))),
         h('button', { type: 'button', class: 'close', 'aria-label': 'Close', onclick: closePanel }, '×')),
       h('div', { class: 'row' }, followButton(key),
@@ -513,7 +586,7 @@ document.addEventListener('DOMContentLoaded', () => {
         partners.length > 16 && h('p', { class: 'muted small', style: 'margin-top:8px' }, `and ${partners.length - 16} more`)),
       ...(past.length ? [h('section', null, h('h3', null, 'Earlier shows'),
         h('ul', { class: 'list muted small' }, past.slice(0, 10).map(e => h('li', null, `${shortDay(new Date(`${e.date}T12:00`))}, ${e.venue}`))),
-        past.length > 10 && h('p', { class: 'muted small' }, `and ${past.length - 10} earlier`))] : []));
+        past.length > 10 && h('p', { class: 'muted small' }, `and ${past.length - 10} earlier`))] : [])].filter(Boolean));
     panel.querySelectorAll(':scope > :empty').forEach(el => el.remove());
     if (hadFocus) ((mark && panel.querySelector(`[data-focus="${CSS.escape(mark)}"]`)) || panel.querySelector('h2')).focus({ preventScroll: true });
   }
@@ -524,7 +597,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const mark = view.contains(document.activeElement) && document.activeElement.dataset.focus, caret = document.activeElement?.selectionStart;
     document.querySelectorAll('.tabs a').forEach(a => (a.dataset.view === name ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
     map?.destroy(); map = null;
-    if (!loaded && name !== 'artists') { view.replaceChildren(h('p', { class: 'loading' }, 'Loading the calendar…')); return; }
+    if (!loaded && name !== 'archive') { view.replaceChildren(h('p', { class: 'loading' }, 'Loading the calendar…')); return; }
     view.replaceChildren(...VIEWS[name](p).flat(Infinity).filter(Boolean));
     // Redrawing must not throw keyboard users back to the top.
     if (mark) {
@@ -627,7 +700,7 @@ document.addEventListener('DOMContentLoaded', () => {
       await readArchive();
       scene = Insights.buildScene(shows, archive);
       // Only the views that read the archive change; do not redraw a map in use.
-      if (before !== archive.length && route().name === 'artists') refresh(); else drawPanel();
+      if (before !== archive.length && ['artists', 'archive'].includes(route().name)) refresh(); else drawPanel();
     } catch (e) { console.warn('[echtzeit] archive', e); }
   }
 

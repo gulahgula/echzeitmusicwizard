@@ -6,27 +6,29 @@
   <meta name="color-scheme" content="light dark">
   <title>echtzeitmusik Berlin</title>
   <link rel="icon" href="../icons/icon32.png">
+  <link rel="stylesheet" href="../shared/fonts.css">
   <link rel="stylesheet" href="analysis.css">
 </head>
 <body>
   <a class="skip" href="#view">Skip to content</a>
-  <header class="top">
+  <header class="top slab">
     <div class="top-row">
       <a class="wordmark" href="#foryou" aria-label="echtzeitmusik, go to For you">echtzeit<em>musik</em></a>
+      <nav class="tabs" aria-label="Pages">
+        <a href="#foryou" data-view="foryou">For you</a>
+        <a href="#shows" data-view="shows">Shows</a>
+        <a href="#calendar" data-view="calendar">Calendar</a>
+        <a href="#artists" data-view="artists">Artists</a>
+        <a href="#map" data-view="map">Map</a>
+        <a href="#archive" data-view="archive">Archive</a>
+      </nav>
       <div class="search" role="search">
-        <input id="search" type="search" placeholder="Find an artist, instrument or venue" autocomplete="off"
-          role="combobox" aria-expanded="false" aria-controls="search-results" aria-label="Find an artist, instrument or venue">
+        <input id="search" type="search" placeholder="Artist, sound or venue" autocomplete="off"
+          role="combobox" aria-expanded="false" aria-controls="search-results" aria-label="Find an artist, sound or venue">
         <kbd aria-hidden="true">/</kbd>
         <ul id="search-results" role="listbox" hidden></ul>
       </div>
     </div>
-    <nav class="tabs" aria-label="Views">
-      <a href="#foryou" data-view="foryou">For you</a>
-      <a href="#shows" data-view="shows">Shows</a>
-      <a href="#artists" data-view="artists">Artists</a>
-      <a href="#map" data-view="map">Scene map</a>
-      <a href="#calendar" data-view="calendar">Calendar</a>
-    </nav>
   </header>
 
   <div id="notice" role="alert" hidden></div>

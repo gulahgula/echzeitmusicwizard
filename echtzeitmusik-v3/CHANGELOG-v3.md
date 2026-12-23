@@ -1,6 +1,6 @@
 # echtzeitmusik v3.2.0 (December 2026)
 
-**New dashboard.** Five pages (For you, Shows, Artists, Scene map, Calendar), one
+**New dashboard.** Six pages (For you, Shows, Calendar, Artists, Map, Archive), one
 search for artists, venues and sounds, and one artist panel that opens from any
 name. Works on narrow windows, with the keyboard and in dark mode.
 
@@ -10,8 +10,14 @@ name. Works on narrow windows, with the keyboard and in dark mode.
   pages. Only the name is sent, only on request, and an uncertain match says so.
 - **Scene map**: who shared a set with whom, for everyone or around the artists
   you follow, with the same data as a list.
+- **Archive**: what has been kept so far in numbers, with the most common sounds
+  and busiest venues, and every artist with their shows, venues and partners.
+- **Shows**: the next two weeks as bars, to pick a day.
 - **Calendar**: download all shows by the artists you follow as one file. The
-  subscribable feed is ready in `feed/` but needs a host.
+  code for a subscribable feed is in `feed/`, not in use.
+
+**Look.** Popup, dashboard and about page share one type family (Newsreader,
+bundled, no request to a font service), and small print is larger.
 
 **Fixed.**
 - Links in listings were often given to the wrong artist, or a venue's page to
