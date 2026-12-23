@@ -1,0 +1,52 @@
+FIREFOX ADD-ONS LISTING (addons.mozilla.org)
+============================================
+Package: node firefox/build.js
+Pictures: the five Chrome store pictures in this folder.
+
+ON THE UPLOAD PAGE
+Distribution: On this site
+Platform: Firefox only (leave Firefox for Android off, it is untested)
+Do you need to submit source code? No
+
+NAME
+echtzeitmusik Berlin
+
+ADD-ON URL
+echtzeitmusik-berlin
+
+SUMMARY
+Berlin experimental-music calendar: follow artists from echtzeitmusik.de, get reminders before shows, and build an artist catalogue. "Find music" sends the artist's name to MusicBrainz, only when you press it.
+
+DESCRIPTION
+A companion for echtzeitmusik.de — the calendar of Berlin's experimental, improvised, and new-music scene. See tonight's concerts in a single popup, follow the artists you care about, and let a quiet archive of the scene build itself as you browse.
+
+FEATURES
+• Tonight at a glance — browse concerts by day, week, month, or all time in a compact two-column popup.
+• Follow artists — one tap, and a reminder lands before their next show (a day / a few hours / an hour ahead) via native notifications.
+• Free-entry marker — shows with free admission are flagged automatically.
+• Tonight for you — the shows that fit you come first, and each one says why: an artist you follow, someone who plays with them, or a sound you picked.
+• Listen before you go — find an artist's own Bandcamp, SoundCloud, YouTube or website from the listing.
+• Scene map — see who plays with whom, and start from the artists you follow.
+• Artists — search everyone who is playing, by name or instrument.
+• Your archive — every artist you come across is catalogued locally: instruments, venues, frequent collaborators, and full past & upcoming concert history.
+• Calendar view — a clean month timeline of every date from the artists you follow.
+• Save one show, or every show by the artists you follow, to your calendar (ICS).
+
+All artist, instrument, and genre data is derived locally from the public echtzeitmusik.de calendar. What you follow stays on your device: no accounts, no analytics. If you press "Find music", the artist's name is looked up in MusicBrainz, an open music database.
+
+CATEGORIES (Firefox)
+Photos, Music & Videos
+Alerts & Updates
+
+EXPERIMENTAL: no
+REQUIRES PAYMENT: no
+SUPPORT WEBSITE: https://github.com/gulahgula/echzeitmusicwizard/issues
+LICENSE: All Rights Reserved (the repository has no licence file)
+PRIVACY POLICY: yes, paste firefox-privacy-policy.txt
+
+NOTES FOR REVIEWERS
+No account is needed. No code is minified, bundled or generated; the package holds the source files as written.
+To test: open the toolbar popup, press "+ Follow" on any artist, then "Open dashboard".
+Network: the public calendar at echtzeitmusik.de is fetched hourly. The only other request goes to musicbrainz.org, and only when the user presses "Find music" or "Find their pages". It holds the artist's name, and the text beside the button says so. We rely on implicit consent (policy 6.2.2.2) for it and declare "none" in data_collection_permissions.
+activeTab and scripting are used once after a follow, to show a short confirmation banner on the current tab. Nothing is read from the page.
+The two innerHTML warnings in popup/popup.js: text from the calendar and artist names are escaped before they are inserted.

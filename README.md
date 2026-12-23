@@ -30,6 +30,10 @@ git clone https://github.com/gulahgula/echzeitmusicwizard.git
 
 Open `chrome://extensions`, enable Developer mode, click **Load unpacked**, and select the `echtzeitmusik-v3/` folder (`echtzeitmusik-extension/` is the old 2.2 version).
 
+### Firefox
+
+Run `node firefox/build.js`. It turns the same source into a Firefox package (140 or newer). To try it, open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on** and select `firefox/dist/manifest.json`. Store text is in `store-assets/firefox-listing.txt`.
+
 ## Privacy
 
 This extension stores your followed artists and notification state locally in `chrome.storage.local`. It fetches concert data from echtzeitmusik.de. When you press "Find music", the artist's name is sent to MusicBrainz. Nothing else leaves your device.
@@ -39,5 +43,5 @@ See [PRIVACY.md](echtzeitmusik-v3/PRIVACY.md) for the full privacy policy.
 ## Tests
 
 ```bash
-node --test tests/extension.test.js
+node --test tests/*.test.js
 ```

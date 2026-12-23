@@ -4,3 +4,4 @@ node_modules/
 *.zip
 echtzeitmusik-berlin-v*/
 feed/dist/
+firefox/dist/
