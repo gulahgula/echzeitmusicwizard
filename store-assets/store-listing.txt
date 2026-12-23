@@ -27,16 +27,12 @@ FEATURES
 
 All artist, instrument, and genre data is derived locally from the public echtzeitmusik.de calendar. What you follow stays on your device: no accounts, no analytics. If you press "Find music", the artist's name is looked up in MusicBrainz, an open music database.
 
-SCREENSHOTS (1280x800, 24-bit PNG, no alpha — in this folder):
-1. 01-tonights-concerts.png   — the popup: tonight's programme, two-column cards, free-entry marker
-2. 02-follow-and-reminders.png — following artists + a pre-show reminder
-3. 03-artist-index.png         — filter by instrument/genre; artist cards with collaborators
-4. 04-your-archive.png         — the local catalogue: instruments, collaborators, concert history
-5. 05-calendar.png             — month timeline of followed artists
-
-Screenshots 3 to 5 show the dashboard before 3.2.0 and need to be taken again before the next upload.
-
-At least one screenshot is required; up to five may be uploaded. (Promo tiles are optional and not included.)
+SCREENSHOTS (1280x800, 24-bit PNG, no alpha, in this folder; taken from 3.2.0):
+1. 01-tonights-concerts.png  the popup
+2. 02-tonight-for-you.png    ranked shows with reasons
+3. 03-scene-map.png          who plays with whom
+4. 04-your-archive.png       the archive
+5. 05-two-weeks.png          the next two weeks
 
 NOTES FOR REVIEW
 - Manifest V3.

@@ -25,6 +25,11 @@ bundled, no request to a font service), and small print is larger.
 - Names keep their accents, and one spelling of ß no longer splits a person.
 - Calendar entries carry the Berlin time zone.
 - An archive entry whose key changed was stored twice.
+- Opening the archive could wipe who played with whom for shows that had left the
+  calendar. Partners are kept now.
+- Shows saved under two spellings of one venue ("PANDAplatforma") became
+  duplicates and inflated its count. They are merged under the calendar's spelling.
+- Reminders show the artist's name with its accents.
 
 ---
 

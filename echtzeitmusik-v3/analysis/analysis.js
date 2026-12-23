@@ -679,7 +679,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
       }
     }
-    await CatalogueDB.maintain();
+    await CatalogueDB.maintain([...new Set(shows.map(s => s.venueName))]);
   }
   async function load() {
     notice.hidden = true;

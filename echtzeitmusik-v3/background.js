@@ -168,11 +168,18 @@ function storageSet(obj) {
   return new Promise(resolve => chrome.storage.local.set(obj, resolve));
 }
 
+// Followed names are stored without accents; a reminder shows the listing's spelling.
+function listedName(ev, name) {
+  const want = foldDiacritics(name);
+  return extractEventArtists(ev.infoText).artists.find(a => foldDiacritics(a.name) === want)?.name || name;
+}
+
 function buildNotifId(artistName, ev) {
   return `ech-${artistName.replace(/[^a-zA-Z0-9]/g, '')}-${ev.id.replace(/[^a-zA-Z0-9]/g, '')}`;
 }
 
 async function persistNotification(artistName, ev, eventDate, notifId, opts = {}) {
+  artistName = listedName(ev, artistName);
   const { force = false, silent = false } = opts;
   const eventTs = eventDate.getTime();
   const info = `${ev.dayOfWeek} ${ev.displayDate || ev.dateStr} · ${ev.time} at ${ev.venueName}`;
@@ -207,6 +214,7 @@ async function persistNotification(artistName, ev, eventDate, notifId, opts = {}
 async function checkThresholds(notifId, artistName, ev, eventDate) {
   const leadMs = eventDate.getTime() - Date.now();
   if (leadMs <= 0) return;
+  artistName = listedName(ev, artistName);
 
   const result = await storageGet(['notifiedThresholds', 'notifMode']);
   if (result.notifMode === 'off') return;
@@ -237,7 +245,7 @@ async function checkThresholds(notifId, artistName, ev, eventDate) {
       title: artistName,
       // Report the real remaining time, not the band name: checks run on an
       // interval, so a "1h" band can be evaluated well inside the hour.
-      message: `${info} — starts in ${formatLead(leadMs)}`,
+      message: `${info} · starts in ${formatLead(leadMs)}`,
       priority: 2,
     };
     // Re-alert properly. chrome.notifications.update() rewrites an existing
@@ -287,7 +295,7 @@ async function detectCancellation(watchedArtists, currentEvents) {
         chrome.notifications.create(cancelId, {
           type: 'basic',
           iconUrl: 'icons/icon128.png',
-          title: `${name} — cancelled`,
+          title: `${name}: cancelled`,
           message: `${prev.venueName} on ${displayDate} has been cancelled`,
           priority: 2,
         });
@@ -325,7 +333,7 @@ async function updateBadge() {
   const count = list.length;
   if (count > 0) {
     chrome.action.setBadgeText({ text: String(count) });
-    chrome.action.setBadgeBackgroundColor({ color: '#ffd54f' });
+    chrome.action.setBadgeBackgroundColor({ color: '#cbff4d' });
   } else {
     chrome.action.setBadgeText({ text: '' });
   }
@@ -339,7 +347,7 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.notifications.onClicked.addListener((notifId) => {
-  chrome.tabs.create({ url: chrome.runtime.getURL('analysis/analysis.html') + '#today' });
+  chrome.tabs.create({ url: chrome.runtime.getURL('analysis/analysis.html') + '#foryou?range=month' });
   chrome.notifications.clear(notifId);
   // Cancellation notifications are ephemeral — no need to track dismissal
   if (notifId.endsWith('-cancelled')) return;
