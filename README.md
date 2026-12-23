@@ -23,7 +23,7 @@ Install from the [Chrome Web Store](https://chromewebstore.google.com) (search "
 git clone https://github.com/gulahgula/echzeitmusicwizard.git
 ```
 
-Open `chrome://extensions`, enable Developer mode, click **Load unpacked**, and select the `echtzeitmusik-extension/` folder.
+Open `chrome://extensions`, enable Developer mode, click **Load unpacked**, and select the `echtzeitmusik-v3/` folder (`echtzeitmusik-extension/` is the old 2.2 version).
 
 ## Privacy
 

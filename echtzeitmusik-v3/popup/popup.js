@@ -170,6 +170,8 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       const venueTd = tr3.querySelector('.name-box');
+      // "PANDA<br>platforma": without this textContent glues the words together
+      venueTd?.querySelectorAll('br').forEach(el => el.replaceWith(' '));
       let venueName = '';
       let venueHref = '';
       if (venueTd) {
@@ -214,6 +216,7 @@ document.addEventListener('DOMContentLoaded', () => {
       events.push({ dateStr, dayOfWeek, time, address, venueName, venueHref, infoHTML, infoText, links, artistLinks, freeEntry });
     }
 
+    learnSeriesTitles(events.map(ev => ev.infoText));
     return events;
   }
 
@@ -570,10 +573,10 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       // Identified artists with their listen/search links
-      if (artists.length > 0 && artists.length <= 10) {
+      if (artists.length > 0) {
         const artistRow = document.createElement('div');
         artistRow.className = 'event-artists';
-        artists.forEach(name => {
+        artists.forEach((name, i) => {
           const isWatched = watchedArtists.includes(normalizeArtistName(name));
           const tag = document.createElement('span');
           tag.className = 'artist-tag';
@@ -592,8 +595,22 @@ document.addEventListener('DOMContentLoaded', () => {
             toggleWatchArtist(name, btn, nameSpan);
           });
           tag.appendChild(btn);
+          // Long line-ups start folded, but never hide someone who is followed.
+          if (i >= MAX_ARTISTS_SHOWN && !isWatched) tag.hidden = true;
           artistRow.appendChild(tag);
         });
+        const folded = artistRow.querySelectorAll('.artist-tag[hidden]');
+        if (folded.length) {
+          const more = document.createElement('span');
+          more.className = 'follow-btn';
+          more.textContent = `+ ${folded.length} more`;
+          more.addEventListener('click', (e) => {
+            e.stopPropagation();
+            folded.forEach(el => { el.hidden = false; });
+            more.remove();
+          });
+          artistRow.appendChild(more);
+        }
         what.appendChild(artistRow);
       }
 
@@ -700,9 +717,10 @@ document.addEventListener('DOMContentLoaded', () => {
     return (now.getTime() - evStart.getTime()) > 2 * 60 * 60 * 1000;
   }
 
+  const MAX_ARTISTS_SHOWN = 8;
   function extractArtistsBasic(infoText) {
     // Structure-first engine (shared/extractor.js) — already validated names
-    return extractEventArtists(infoText).artists.map(a => a.name).slice(0, 8);
+    return extractEventArtists(infoText).artists.map(a => a.name);
   }
 
   async function toggleWatchArtist(name, btn, nameSpan) {

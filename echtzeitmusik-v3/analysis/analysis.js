@@ -279,6 +279,8 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       const venueTd = tr3.querySelector('.name-box');
+      // "PANDA<br>platforma": without this textContent glues the words together
+      venueTd?.querySelectorAll('br').forEach(el => el.replaceWith(' '));
       let venueName = '', venueHref = '';
       if (venueTd) {
         const link = venueTd.querySelector('a');
@@ -306,6 +308,7 @@ document.addEventListener('DOMContentLoaded', () => {
       result.push({ dateStr, dayOfWeek, time, address, venueName, venueHref, infoText, infoHTML, artistLinks });
     }
 
+    learnSeriesTitles(result.map(ev => ev.infoText));
     return result;
   }
 
@@ -1015,7 +1018,7 @@ function renderCard(name, data, i, watched) {
             <div class="de-actions">
               <a href="${escapeHtml(ev.venueHref ? normalizeUrl(ev.venueHref) : '#')}" target="_blank" rel="noopener" ${!ev.venueHref ? 'style="display:none"' : ''}>Venue Info</a>
               ${ev.address ? `<a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(ev.address)}" target="_blank" rel="noopener">Map</a>` : ''}
-              <a href="#" class="calendar-link" data-date="${escapeHtml(ev.dateStr)}" data-time="${escapeHtml(ev.time)}" data-venue="${escapeHtml(ev.venueName)}" data-address="${escapeHtml(ev.address)}">📅 Calendar</a>
+              <a href="#" class="calendar-link" data-date="${escapeHtml(ev.dateStr)}" data-time="${escapeHtml(ev.time)}" data-venue="${escapeHtml(ev.venueName)}" data-address="${escapeHtml(ev.address)}" data-info="${escapeHtml(ev.infoText)}">📅 Calendar</a>
             </div>
           </div>
         `).join('')}
@@ -1034,6 +1037,7 @@ function renderCard(name, data, i, watched) {
           time: el.dataset.time,
           venueName: el.dataset.venue,
           address: el.dataset.address,
+          infoText: el.dataset.info,
         });
       });
     });

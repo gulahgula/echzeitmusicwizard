@@ -1,3 +1,34 @@
+# echtzeitmusik v3.1.0 (December 2026)
+
+**Artist detection.** Measured on the 98 listings online on 23 December 2026,
+labelled by hand: listings with every artist right went from 64 to 97, missed
+artists from 51 to 1, wrong ones from 25 to 0. The rules were written against the
+same 98 listings, so expect somewhat less on new ones.
+- A line written like the credit lines around it now counts as a credit line, so
+  an unknown instrument ("sirens", "dan bau") no longer hides its player.
+- "First set: Name - instrument", "Name (x) and Name (y)", members in brackets,
+  bare lists of names, "DJ Name", "FAUSTROLL 4" and "aka" are understood.
+- Band names with "and" stay whole ("LIP AND OUT"); country codes, subtitles in
+  brackets, quoted work titles and composers of the programme are not artists.
+- Series titles are recognised because their line-ups share nobody
+  ("Experimontag").
+
+**Reminders.**
+- A followed show was announced as "cancelled" as soon as it started, and all of
+  them were when the site was down. Only a future listing that has left the
+  calendar counts now.
+- A dismissed reminder came back every hour.
+- Shows on the 1st had no 1-day reminder, because only the current month was read.
+- Two shows by one artist within a day each get a reminder.
+
+**Calendar export.** Shows from 22:00 produced an invalid end time. Entries now
+carry the artists, the venue and the programme note.
+
+**Popup.** Line-ups over eight can be unfolded instead of being cut off; venue
+names are no longer split or glued ("Schnei derei", "PANDAplatforma").
+
+---
+
 # echtzeitmusik v3.0.0
 
 ## Reminder notifications fixed (July 2026, round 7)

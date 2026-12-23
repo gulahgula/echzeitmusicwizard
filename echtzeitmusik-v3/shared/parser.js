@@ -263,20 +263,44 @@ function parseEventDateTime(dateStr, time) {
   return new Date(fullYear, parseInt(month) - 1, parseInt(day), hour || 0, minute || 0);
 }
 
+// iCalendar text for one listing (RFC 5545). The calendar gives no end time, so
+// a show is taken to last two hours.
+function buildICS(event, now = new Date()) {
+  const start = parseEventDateTime(event.dateStr, event.time);
+  if (!start) return '';
+  const end = new Date(start.getTime() + 2 * 3600000);
+  const p = n => String(n).padStart(2, '0');
+  const local = d => `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}T${p(d.getHours())}${p(d.getMinutes())}00`;
+  const esc = t => String(t || '').replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/([,;])/g, '\\$1');
+  // Lines longer than 75 bytes must be folded; count bytes so umlauts stay whole.
+  const fold75 = line => {
+    let out = '', size = 0;
+    for (const ch of line) {
+      const n = new TextEncoder().encode(ch).length;
+      if (size + n > 73) { out += '\r\n '; size = 1; }
+      out += ch; size += n;
+    }
+    return out;
+  };
+  const names = extractEventArtists(event.infoText || '').artists.map(a => a.name);
+  const who = names.slice(0, 4).join(', ') + (names.length > 4 ? ` +${names.length - 4}` : '');
+  return [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//echtzeitmusik-extension//EN',
+    'BEGIN:VEVENT',
+    `UID:${local(start)}-${encodeURIComponent(event.venueName || 'show')}@echtzeitmusik-extension`,
+    `DTSTAMP:${now.toISOString().replace(/[-:]|\.\d{3}/g, '')}`,
+    `DTSTART:${local(start)}`, `DTEND:${local(end)}`,
+    `SUMMARY:${esc(who ? `${who} @ ${event.venueName}` : event.venueName)}`,
+    `LOCATION:${esc([event.venueName, event.address].filter(Boolean).join(', '))}`,
+    `DESCRIPTION:${esc(String(event.infoText || '').trim())}`,
+    'END:VEVENT', 'END:VCALENDAR',
+  ].map(fold75).join('\r\n') + '\r\n';
+}
+
 function downloadICS(event) {
   if (typeof document === 'undefined') return;
-  const [day, month, year] = event.dateStr.replace(/\.\s*/g, '.').split('.').filter(Boolean);
-  const [hour, minute] = event.time.split('.');
-  const fullYear = normalizeYear(year);
-  const dtStart = `${fullYear}${month.padStart(2,'0')}${day.padStart(2,'0')}T${hour.padStart(2,'0')}${minute.padStart(2,'0')}00`;
-  const endH = String(parseInt(hour) + 2).padStart(2, '0');
-  const dtEnd = `${fullYear}${month.padStart(2,'0')}${day.padStart(2,'0')}T${endH}${minute.padStart(2,'0')}00`;
-  const ics = [
-    'BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//echtzeitmusik-extension//EN',
-    'BEGIN:VEVENT',`DTSTART:${dtStart}`,`DTEND:${dtEnd}`,
-    `SUMMARY:${event.venueName}`,`LOCATION:${event.address}`,
-    'END:VEVENT','END:VCALENDAR'
-  ].join('\r\n');
+  const ics = buildICS(event);
+  if (!ics) return;
   const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -384,9 +408,6 @@ function catNormalizeDate(dateStr) {
 function fixVenueSpacing(name) {
   if (!name) return name;
   let fixed = name.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-  // Insert spaces before common German articles/prepositions only when preceded by 4+ letters
-  // (avoids splitting words like "Akademie" where "dem" appears as a substring)
-  fixed = fixed.replace(/([a-zäöüàâéèêîôùûçşığ]{4,})(der|die|das|und|von|zum|zur|über|unter|zwischen)/gi, '$1 $2');
   fixed = fixed.replace(/([a-zäöüàâéèêîôùûçşığ0-9])([A-ZÄÖÜÀÂÉÈÊÎÔÙÛÇŞİĞ])/g, '$1 $2');
   for (const word of VENUE_WORDS) {
     const regex = new RegExp(`([a-zäöüàâéèêîôùûçşığ])(${word})`, 'g');
