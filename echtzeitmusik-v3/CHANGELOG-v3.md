@@ -1,3 +1,14 @@
+# echtzeitmusik v3.2.3 (December 2026)
+
+- Artist panel: every kept concert is listed, by month, instead of the last ten.
+  Click one to read its original listing and address.
+- Artist panel: venues with counts and genres are back, and all partners can be shown.
+- "Plays with" is read again, once, from the kept listings. Version 3.0 had
+  emptied these lists when its archive was first opened.
+- The archive no longer says that the site removes past shows: it has a page for them.
+
+---
+
 # echtzeitmusik v3.2.2 (December 2026)
 
 - Popup: the NOW and SOON bands no longer cover the text beside them.
