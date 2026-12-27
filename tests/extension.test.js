@@ -90,6 +90,26 @@ test('music lookup takes the right person or says it cannot tell', () => {
   const links = c.Insights.linksFromRelations([{ type: 'x', url: { resource: 'https://annlee.bandcamp.com/' } }, { type: 'official homepage', url: { resource: 'javascript:alert(1)' } }]);
   assert.deepStrictEqual([links.bandcamp, links.website], ['https://annlee.bandcamp.com/', '']);
 });
+test('a lookalike address is not taken for a music site', () => {
+  const at = resource => ({ type: 'x', url: { resource } });
+  const { bandcamp, soundcloud, spotify } = c.Insights.linksFromRelations(['https://evilbandcamp.com/annlee', 'https://evilsoundcloud.com/annlee', 'https://evilopen.spotify.com/annlee'].map(at));
+  assert.deepStrictEqual([bandcamp, soundcloud, spotify], ['', '', '']);
+  const real = c.Insights.linksFromRelations(['https://annlee.bandcamp.com/', 'https://soundcloud.com/annlee', 'https://open.spotify.com/artist/1'].map(at));
+  assert.ok(real.bandcamp && real.soundcloud && real.spotify);
+  const listed = url => ({ ...c.extractArtistLinks('', `Ann Lee (piano)\n${url}`)['Ann Lee'] });
+  for (const site of ['bandcamp', 'soundcloud', 'spotify']) {
+    assert.strictEqual(listed(`https://${site}.com/annlee`)[site], `https://${site}.com/annlee`);
+    assert.strictEqual(listed(`https://evil${site}.com/annlee`)[site], '');
+  }
+});
+test('an invalid character code does not stop the calendar', () => {
+  const page = info => `<!-- ENTRY: #1 30.12.2026 --><td><div class="calender-entry-info">${info}</div></td><!-- ENTRY: #2 31.12.2026 --><td><div class="calender-entry-info">Bo Berg - bass</div></td>`;
+  for (const code of ['9999999999', '1114112', '55357', '0']) {
+    const list = c.parseEvents(page(`Ann Lee - piano &#${code};`));
+    assert.deepStrictEqual(Array.from(list, e => e.infoText), ['Ann Lee - piano \uFFFD', 'Bo Berg - bass']);
+  }
+  assert.strictEqual(c.parseEvents(page('J&#246;rg &#128512;'))[0].infoText, 'Jörg 😀');
+});
 test('music lookup outlasts a busy MusicBrainz', async () => {
   let asked = 0;
   const w = sandbox({ setTimeout: f => (String(f).includes('abort') ? 0 : setTimeout(f, 0)), fetch: async url => {

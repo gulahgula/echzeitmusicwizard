@@ -1,3 +1,10 @@
+# echtzeitmusik v3.2.4 (December 2026)
+
+- A listing with an invalid character code no longer stops the dashboard and reminders.
+- Addresses that only look like Bandcamp, SoundCloud or Spotify are no longer labelled as such.
+
+---
+
 # echtzeitmusik v3.2.3 (December 2026)
 
 - Artist panel: every kept concert is listed, by month, instead of the last ten.
