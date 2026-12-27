@@ -13,7 +13,7 @@ Browse concerts, discover artists and their instruments, follow musicians, and r
 - **For you** — shows ranked by the artists you follow, the people they play with and the sounds you pick, each with its reason
 - **Listen before you go** — an artist's own music pages, looked up in MusicBrainz when you ask
 - **Scene map** — who plays with whom, as a map or a list
-- **Archive** — every artist and show seen so far, kept on your computer after the site removes them
+- **Archive** — every artist and show seen so far, kept on your computer, with each artist's full concert history
 - **Calendar view** — monthly calendar of followed artists' events or of all shows
 - **ICS export** — one show, or all shows by the artists you follow
 - **Calendar feed** — a small web function in [feed/](feed/README.md), not in use
@@ -44,4 +44,6 @@ See [PRIVACY.md](echtzeitmusik-v3/PRIVACY.md) for the full privacy policy.
 
 ```bash
 node --test tests/*.test.js
+node tests/popup-layout.js   # popup in Chromium, needs Playwright
+node tests/artist-history.js # past shows in the artist panel, needs Playwright
 ```

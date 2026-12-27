@@ -374,15 +374,14 @@ document.addEventListener('DOMContentLoaded', () => {
     ];
   }
 
-  // Everything seen since the extension was installed. The site drops a show once
-  // it is over, so this is the only place where the past is kept.
+  // Everything seen since the extension was installed, sorted by person.
   function archiveView(p) {
     const sort = p.sort || 'active', q = foldDiacritics(p.q || ''), today = isoDay(new Date());
     const people = archive.filter(r => !looksLikeNonArtist(r.name) && !isSeriesTitle(r.name))
       .map(r => ({ key: artistKey(r.name), name: r.name, sounds: [...new Set((r.instruments || []).map(i => expandSingleInstrument(i.name)))], venues: [...(r.venues || [])].sort((a, b) => (b.count || 1) - (a.count || 1)),
         partners: [...(scene.partners.get(artistKey(r.name)) || [])].sort((a, b) => b[1] - a[1]), events: r.events || [], last: (r.events || []).map(e => e.date).filter(d => d && d <= today).sort().pop() || '' }));
     if (!people.length) {
-      return [head('Archive', ''), h('div', { class: 'empty' }, h('h2', null, 'Nothing kept yet'), h('p', null, 'Every artist and show in the calendar is saved here, on this computer, so you can look back after the site has removed them.'))];
+      return [head('Archive', ''), h('div', { class: 'empty' }, h('h2', null, 'Nothing kept yet'), h('p', null, 'Every artist and show in the calendar is saved here, on this computer, so you can look back at who played where, and with whom.'))];
     }
     const past = new Set(), all = new Set(), rooms = new Map(), instruments = new Map();
     let since = today;
@@ -407,7 +406,7 @@ document.addEventListener('DOMContentLoaded', () => {
     return [
       h('section', { class: 'kept slab' },
         h('div', null, h('h1', null, 'Archive'),
-          h('p', { class: 'muted' }, past.size ? `Kept on this computer. The earliest show is from ${shortDay(new Date(`${since}T12:00`))}.` : 'Kept on this computer. The site removes shows once they are over; here they stay.'),
+          h('p', { class: 'muted' }, past.size ? `Kept on this computer. The earliest show is from ${shortDay(new Date(`${since}T12:00`))}.` : 'Kept on this computer. Shows stay here once they are over.'),
           h('div', { class: 'figures' }, figure(people.length, 'artists'), figure(all.size, 'shows'), figure(rooms.size, 'venues'), past.size > 0 && figure(past.size, 'already played'))),
         bars('Most common sounds', top(instruments, 5), 'sound'), bars('Busiest venues', top(rooms, 5), 'venue')),
       h('div', { class: 'bar' },
@@ -536,7 +535,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const VIEWS = { foryou: forYou, shows: showsView, artists: artistsView, map: mapView, calendar: calendarView, archive: archiveView };
 
   // ── Artist panel ─────────────────────────────────────────────────────────
+  let allPartners = false;
+  const openPast = new Set();
   function showArtist(key, opener) {
+    if (key !== openArtist) { allPartners = false; openPast.clear(); }
     openArtist = key;
     panelOpener = opener?.dataset?.focus || null;
     drawPanel();
@@ -555,6 +557,27 @@ document.addEventListener('DOMContentLoaded', () => {
   function markCurrent() {
     view.querySelectorAll('.rows li').forEach(li => li.classList.toggle('current', li.querySelector('.open').dataset.focus === `row-${openArtist}`));
   }
+  // Every show kept for one artist, newest first, under its month. Opening a
+  // line shows what the listing said at the time.
+  function pastShows(past) {
+    const months = new Map();
+    for (const e of past) {
+      const m = e.date ? new Date(`${e.date}T12:00`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }) : 'Date unknown';
+      if (!months.has(m)) months.set(m, []);
+      months.get(m).push(e);
+    }
+    return [...months].map(([month, list]) => [
+      h('h4', null, month, h('span', { class: 'muted' }, plural(list.length, 'show'))),
+      h('ul', { class: 'past' }, list.map(e => {
+        const id = `${e.date}|${e.venue}|${e.time}`, d = e.date && new Date(`${e.date}T12:00`);
+        const text = (e.description || '').split('\n').map(l => l.trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+        const line = [h('span', null, d ? d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric' }) : ''), h('b', null, e.venue || 'Venue unknown'), h('span', null, clock({ time: e.time || '' }))];
+        if (!text && !e.address) return h('li', null, h('div', { class: 'line' }, line));
+        return h('li', null, h('details', { open: openPast.has(id), ontoggle: ev => (ev.currentTarget.open ? openPast.add(id) : openPast.delete(id)) },
+          h('summary', { class: 'line', 'data-focus': `past-${id}` }, line),
+          h('div', { class: 'told' }, e.address && h('p', { class: 'muted' }, e.address), text && h('p', { class: 'text' }, text))));
+      }))]);
+  }
   function drawPanel() {
     panel.hidden = !openArtist;
     document.querySelector('.frame').classList.toggle('has-panel', !!openArtist);
@@ -565,7 +588,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const info = scene.people.get(key);
     const ahead = showsOf(key).filter(s => s.start > Date.now() - 2 * 36e5);
     const today = isoDay(new Date());
-    const past = (rec?.events || []).filter(e => e.date && e.date < today).sort((a, b) => (a.date < b.date ? 1 : -1));
+    const past = (rec?.events || []).filter(e => !e.date || e.date < today).sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.time || '').localeCompare(a.time || ''));
+    const venues = [...(info?.venues || new Map((rec?.venues || []).map(v => [v.name, v.count || 1])))].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    const scroll = panel.scrollTop;
     const partners = [...(scene.partners.get(key) || [])].sort((a, b) => b[1] - a[1] || nameOf(a[0]).localeCompare(nameOf(b[0])));
     const sounds = info?.instruments || (rec?.instruments || []).map(i => i.name);
     const known = musicOf(key).links.length || music[key] || busy.has(key);
@@ -581,12 +606,14 @@ document.addEventListener('DOMContentLoaded', () => {
           h('button', { type: 'button', class: 'link', onclick: () => { expanded.add(s.id); go('shows', { range: 'all', venue: s.venueName }); } }, s.venueName))))
           : h('p', { class: 'muted' }, 'None listed.')),
       partners.length > 0 && h('section', null, h('h3', null, 'Plays with'),
-        h('div', { class: 'chips', style: 'margin:0' }, partners.slice(0, 16).map(([k, n]) =>
+        h('div', { class: 'chips', style: 'margin:0' }, partners.slice(0, allPartners ? undefined : 16).map(([k, n]) =>
           h('button', { type: 'button', class: 'chip', 'aria-pressed': followed.has(k) ? 'true' : null, onclick: () => showArtist(k, null) }, nameOf(k) + (n > 1 ? ` (${n})` : '')))),
-        partners.length > 16 && h('p', { class: 'muted small', style: 'margin-top:8px' }, `and ${partners.length - 16} more`)),
-      ...(past.length ? [h('section', null, h('h3', null, 'Earlier shows'),
-        h('ul', { class: 'list muted small' }, past.slice(0, 10).map(e => h('li', null, `${shortDay(new Date(`${e.date}T12:00`))}, ${e.venue}`))),
-        past.length > 10 && h('p', { class: 'muted small' }, `and ${past.length - 10} earlier`))] : [])].filter(Boolean));
+        partners.length > 16 && !allPartners && h('p', { style: 'margin-top:10px' }, h('button', { type: 'button', class: 'link', onclick: () => { allPartners = true; drawPanel(); } }, `Show all ${partners.length}`))),
+      venues.length > 0 && h('section', null, h('h3', null, 'Venues'),
+        h('ul', { class: 'counts' }, venues.map(([name, n]) => h('li', null, h('span', null, name), h('b', null, n))))),
+      rec?.genres?.length > 0 && h('section', null, h('h3', null, 'Genres'), h('p', null, rec.genres.join(', '))),
+      past.length > 0 && h('section', null, h('h3', null, `Earlier shows (${past.length})`), pastShows(past))].filter(Boolean));
+    panel.scrollTop = scroll;
     panel.querySelectorAll(':scope > :empty').forEach(el => el.remove());
     if (hadFocus) ((mark && panel.querySelector(`[data-focus="${CSS.escape(mark)}"]`)) || panel.querySelector('h2')).focus({ preventScroll: true });
   }
@@ -695,12 +722,12 @@ document.addEventListener('DOMContentLoaded', () => {
     refresh();
     if (!shows.length) return;
     try {
-      const before = archive.length;
+      const before = JSON.stringify(archive.map(r => [r.name, r.collaborators?.length]));
       await keepInArchive();
       await readArchive();
       scene = Insights.buildScene(shows, archive);
       // Only the views that read the archive change; do not redraw a map in use.
-      if (before !== archive.length && ['artists', 'archive'].includes(route().name)) refresh(); else drawPanel();
+      if (before !== JSON.stringify(archive.map(r => [r.name, r.collaborators?.length])) && ['artists', 'archive'].includes(route().name)) refresh(); else drawPanel();
     } catch (e) { console.warn('[echtzeit] archive', e); }
   }
 

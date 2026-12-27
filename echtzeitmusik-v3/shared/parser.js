@@ -328,6 +328,13 @@ function downloadICS(events, fileName) {
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
 }
+// &#228; → ä. A code that is no character becomes \uFFFD, as in browsers:
+// String.fromCodePoint would throw, and one bad listing would stop the calendar.
+function charFromCode(code) {
+  const valid = code > 0 && code <= 0x10FFFF && !(code >= 0xD800 && code <= 0xDFFF);
+  return valid ? String.fromCodePoint(code) : '\uFFFD';
+}
+
 // Every listing on a calendar page. Works on the raw HTML, without a DOM, so the
 // service worker, the dashboard and the calendar feed all read it the same way.
 function parseEvents(html) {
@@ -375,7 +382,7 @@ function parseEvents(html) {
         .replace(/<br\s*\/?>/gi, '\n')
         .replace(/<[^>]+>/g, '')
         .replace(/&nbsp;/g, ' ')
-        .replace(/&#(\d+);/g, (_, c) => String.fromCodePoint(+c))
+        .replace(/&#(\d+);/g, (_, c) => charFromCode(+c))
         .replace(/&lt;/g, '<')
         .replace(/&gt;/g, '>')
         .replace(/&quot;/g, '"')
@@ -594,6 +601,11 @@ function isOwnUrl(name, url) {
     .some(n => n.length >= 4 && parts.some(p => p === n || (!oneWord && n.length >= 7 && p.includes(n))));
 }
 
+// True for bandcamp.com and ann.bandcamp.com, not for evilbandcamp.com.
+function isOnSite(host, site) {
+  return host === site || host.endsWith(`.${site}`);
+}
+
 // Links in a listing that belong to one of its artists, keyed by artist name.
 // A link counts only when the artist's name is in the address itself
 // (benjaminflesser.bandcamp.com, .../mat-pogo-biography/). Venue, ticket and
@@ -610,10 +622,10 @@ function extractArtistLinks(html, text) {
     const host = u.hostname.replace(/^www\./, '');
     if (/(?:^|\.)(?:facebook|google|goo|ra|reservix|eventbrite|instagram)\.[a-z]+$/.test(host) || host === 'echtzeitmusik.de') continue;
     if (/\/(?:events?|concerts?|konzerte?|veranstaltung(?:en)?|programme?|tickets?|shows?)\//i.test(u.pathname)) continue;   // a venue's page about the show
-    const type = host.endsWith('bandcamp.com') ? 'bandcamp'
-      : host.endsWith('soundcloud.com') ? 'soundcloud'
+    const type = isOnSite(host, 'bandcamp.com') ? 'bandcamp'
+      : isOnSite(host, 'soundcloud.com') ? 'soundcloud'
       : /(?:^|\.)youtu(?:be\.com|\.be)$/.test(host) ? 'youtube'
-      : host.endsWith('spotify.com') ? 'spotify'
+      : isOnSite(host, 'spotify.com') ? 'spotify'
       : 'website';
     for (const name of names) {
       if (!isOwnUrl(name, url)) continue;

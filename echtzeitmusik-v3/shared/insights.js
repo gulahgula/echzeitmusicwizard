@@ -182,8 +182,8 @@ const Insights = (() => {
       const url = r.url && r.url.resource;
       if (!url || r.ended || !/^https?:\/\//.test(url)) continue;
       const host = new URL(url).hostname;
-      const type = host.endsWith('bandcamp.com') ? 'bandcamp' : host.endsWith('soundcloud.com') ? 'soundcloud'
-        : /(?:^|\.)youtube\.com$/.test(host) ? 'youtube' : host.endsWith('open.spotify.com') ? 'spotify'
+      const type = isOnSite(host, 'bandcamp.com') ? 'bandcamp' : isOnSite(host, 'soundcloud.com') ? 'soundcloud'
+        : /(?:^|\.)youtube\.com$/.test(host) ? 'youtube' : isOnSite(host, 'open.spotify.com') ? 'spotify'
         : r.type === 'official homepage' ? 'website' : '';
       if (type && !links[type]) links[type] = url;
     }

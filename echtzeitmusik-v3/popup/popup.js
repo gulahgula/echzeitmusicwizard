@@ -226,7 +226,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function refreshFollowedBars() {
     document.querySelectorAll('.event').forEach(card => {
-      const ev = loadedEvents.find(e => e.dateStr === card.dataset.date && e.time === card.dataset.time);
+      const ev = loadedEvents.find(e => e.id === card.dataset.id);
       if (!ev) return;
       const has = watchedArtists.some(a => matchesArtist(ev.infoText, a));
       card.classList.toggle('event-has-followed', has);
@@ -236,7 +236,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function refreshNowBars() {
     const now = new Date();
     document.querySelectorAll('.event').forEach(card => {
-      const ev = loadedEvents.find(e => e.dateStr === card.dataset.date && e.time === card.dataset.time);
+      const ev = loadedEvents.find(e => e.id === card.dataset.id);
       if (!ev) return;
       const evStart = parseEventDateTime(ev.dateStr, ev.time);
       if (!evStart) return;
@@ -487,8 +487,7 @@ document.addEventListener('DOMContentLoaded', () => {
     events.forEach(ev => {
       const div = document.createElement('div');
       div.className = 'event';
-      div.dataset.date = ev.dateStr;
-      div.dataset.time = ev.time;
+      div.dataset.id = ev.id; // two shows can share a date and time
 
       // Determine if past (for today view)
       const isPast = isEventPast(ev, now);
@@ -502,7 +501,8 @@ document.addEventListener('DOMContentLoaded', () => {
         div.classList.add('event-featured');
         const lead = document.createElement('div');
         lead.className = 'event-lead';
-        lead.textContent = filter === 'today' ? 'Next on' : 'First tomorrow';
+        const startsAt = parseEventDateTime(ev.dateStr, ev.time);
+        lead.textContent = filter === 'tomorrow' ? 'First tomorrow' : startsAt && startsAt <= now ? 'On now' : 'Next on';
         div.appendChild(lead);
       }
 
@@ -522,7 +522,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (ev.dayOfWeek || ev.dateStr) {
         const daySpan = document.createElement('div');
         daySpan.className = 'event-day';
-        daySpan.textContent = [ev.dayOfWeek, ev.dateStr].filter(Boolean).join(' · ');
+        daySpan.textContent = [ev.dayOfWeek.slice(0, 3), ev.dateStr].filter(Boolean).join(' ');
         when.appendChild(daySpan);
       }
 
@@ -671,7 +671,8 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     // Auto-scroll to current/upcoming event in today view
-    if (firstCurrent) {
+    // only when earlier shows sit above it, so the day's summary stays in view
+    if (firstCurrent?.previousElementSibling?.classList.contains('event')) {
       setTimeout(() => firstCurrent.scrollIntoView({ behavior: 'smooth', block: 'center' }), 100);
     }
   }
@@ -866,21 +867,23 @@ color:#e0e0e0;max-width:380px;box-shadow:0 4px 16px rgba(0,0,0,0.4);display:flex
     eventList.appendChild(pauseRow);
 
     chrome.storage.local.get('unreadNotifications', (result) => {
+      // Dismissing redraws twice (once by the storage listener): only the
+      // latest drawing may fill the list, or its lines show up double.
+      if (!pauseRow.isConnected || eventList.lastChild !== pauseRow) return;
       // Hide notifications for events that already happened (background prunes them on its next check)
       const list = (result.unreadNotifications || []).filter(n => !n.eventTs || n.eventTs > Date.now());
 
       if (list.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'empty-state';
-        empty.style.cssText = 'text-align:center;color:#666;padding:40px 16px;font-size:13px;';
-        empty.textContent = 'No notifications · follow artists to get notified when they play';
+                empty.textContent = 'No reminders yet. Follow an artist and you will hear about their shows here.';
         eventList.appendChild(empty);
         return;
       }
 
       const count = document.createElement('div');
       count.className = 'event-count';
-      count.textContent = `${list.length} notification${list.length !== 1 ? 's' : ''}`;
+      count.textContent = `${list.length} reminder${list.length !== 1 ? 's' : ''}`;
       eventList.appendChild(count);
 
       list.forEach(n => {
@@ -913,7 +916,7 @@ color:#e0e0e0;max-width:380px;box-shadow:0 4px 16px rgba(0,0,0,0.4);display:flex
         const dismissBtn = document.createElement('button');
         dismissBtn.className = 'notif-dismiss';
         dismissBtn.textContent = '✕';
-        dismissBtn.setAttribute('aria-label', `Dismiss notification for ${n.artistName}`);
+        dismissBtn.setAttribute('aria-label', `Dismiss reminder for ${n.artistName}`);
         dismissBtn.addEventListener('click', () => {
           chrome.storage.local.get(['unreadNotifications', 'dismissedNotifIds'], (result) => {
             const updated = (result.unreadNotifications || []).filter(x => x.id !== n.id);
